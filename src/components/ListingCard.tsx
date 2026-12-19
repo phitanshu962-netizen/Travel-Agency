@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button';
 import { Badge } from './ui/badge';
 import { useComparison } from '@/contexts/ComparisonContext';
-import { Star, MapPin, Calendar, DollarSign, Users, Eye, Edit, Trash2, Heart, Scale, CheckCircle2, Camera, Bus, Bed, Utensils, ChevronLeft, ChevronRight, ShieldCheck, Building2 } from 'lucide-react';
+import { Star, MapPin, Calendar, DollarSign, Users, Eye, Edit, Trash2, Heart, Scale, CheckCircle2, Camera, Bus, Bed, Utensils, ChevronLeft, ChevronRight, ShieldCheck, Building2, CalendarCheck } from 'lucide-react';
 import { optimizeImageUrl, generateBlurPlaceholder, preloadImage } from '@/lib/imageOptimization';
 import { injectImageStyles } from '@/lib/imageStyles';
 import Link from 'next/link';
@@ -144,6 +144,8 @@ export default function ListingCard({
     }
   }
   const price = rawPrice;
+  // Book Now needs a priced package and a booking handler; it then gets its own full-width button row.
+  const canBook = variant === 'user' && !!onBook && !!price && price !== 'N/A' && price !== '';
   const packageType = listing.packageType === 'international' ? 'International' : 'Domestic';
   const currencySymbol = listing.packageType === 'international' ? '$' : '₹';
   const location = listing.packageType === 'international' 
@@ -758,7 +760,7 @@ export default function ListingCard({
         <hr className="border-gray-200 w-full" />
 
         {/* Bottom Actions Row - Fluid & Responsive across all phone sizes */}
-        <div className="flex items-end justify-between pt-1 gap-2 min-w-0">
+        <div className={`flex justify-between pt-1 gap-2 min-w-0 ${canBook ? 'flex-col items-stretch' : 'items-end'}`}>
           {/* Price Column */}
           <div className="flex flex-col shrink-0 self-stretch justify-end pb-0.5 sm:pb-1 min-w-0">
             <span className="text-[10.5px] sm:text-[12px] text-gray-500 whitespace-nowrap">Starting from</span>
@@ -776,12 +778,12 @@ export default function ListingCard({
 
           {/* Buttons Column */}
           {showActions && (
-            <div className="flex items-center gap-1.5 sm:gap-2 flex-1 max-w-[280px] justify-end min-w-0">
+            <div className={`gap-1.5 sm:gap-2 min-w-0 ${canBook ? 'w-full grid grid-cols-3 items-center' : 'flex items-center flex-1 max-w-[280px] justify-end'}`}>
               {variant === 'user' ? (
                 <>
                   <Link 
                     href={`/package/${listing.id}`} 
-                    className="block flex-1 min-w-0"
+                    className={`block flex-1 min-w-0 ${canBook ? 'basis-0' : ''}`}
                     onClick={(e) => {
                       event({
                         action: 'package_view_click',
@@ -805,9 +807,37 @@ export default function ListingCard({
                     </Button>
                   </Link>
                   
+                  {/* Book Now Button - packages with a price can be booked & paid online */}
+                  {canBook && onBook && (
+                    <Button
+                      variant="outline"
+                      className="h-[40px] sm:h-[44px] flex-1 basis-0 min-w-0 px-2 bg-white border-orange-500 text-orange-600 hover:bg-orange-50 hover:text-orange-700 font-semibold text-[12px] sm:text-[13px] shadow-sm hover:shadow transition-all flex items-center justify-center gap-1.5 active:scale-[0.98]"
+                      style={{ borderRadius: '6px' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        event({
+                          action: 'book_now_click',
+                          category: 'booking',
+                          label: cardTitle || listing.title || listing.id,
+                        });
+                        onBook({
+                          ...listing,
+                          agencyName: agencyName || listing.agencyName,
+                          agencyData: agencyData || listing.agencyData,
+                        });
+                      }}
+                      title="Book Now"
+                      aria-label="Book Now"
+                    >
+                      <CalendarCheck className="hidden sm:block h-4 w-4 shrink-0" />
+                      <span className="truncate">Book Now</span>
+                    </Button>
+                  )}
+
                   {/* Chat Button - Responsive compact icon on small mobile, expanded with label on larger screens */}
                   <Button 
-                    className="h-[40px] sm:h-[44px] w-[40px] sm:w-[120px] px-0 sm:px-2 bg-[#D84315] hover:bg-[#BF360C] text-white font-semibold text-[11.5px] sm:text-[12px] shadow-sm hover:shadow transition-all flex items-center justify-center gap-1.5 shrink-0 active:scale-[0.98]"
+                    className={`h-[40px] sm:h-[44px] ${canBook ? 'flex-1 basis-0 min-w-0 px-2' : 'w-[40px] sm:w-[120px] px-0 sm:px-2 shrink-0'} bg-[#D84315] hover:bg-[#BF360C] text-white font-semibold ${canBook ? 'text-[12px] sm:text-[13px]' : 'text-[11.5px] sm:text-[12px]'} shadow-sm hover:shadow transition-all flex items-center justify-center gap-1.5 active:scale-[0.98]`}
                     style={{ borderRadius: '6px' }}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -823,8 +853,8 @@ export default function ListingCard({
                         agencyLogo: agencyLogo || listing.agencyLogo || listing.logoUrl,
                       });
                     }}
-                    title="Chat with Agency"
-                    aria-label="Chat with Agency"
+                    title="Inquire"
+                    aria-label="Inquire"
                   >
                     <div className="h-5 w-5 shrink-0 flex items-center justify-center">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 sm:w-5 sm:h-5">
@@ -834,7 +864,7 @@ export default function ListingCard({
                         <path d="M16 12h.01" />
                       </svg>
                     </div>
-                    <span className="hidden sm:inline text-left leading-[1.15]">Chat with<br/>Agency</span>
+                    <span className={`${canBook ? 'truncate' : 'hidden sm:inline'} text-left leading-[1.15]`}>Inquire</span>
                   </Button>
                 </>
               ) : (

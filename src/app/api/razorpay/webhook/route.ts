@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { initializeFirebase } from '@/lib/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { markBookingPaid } from '@/lib/bookingServer';
 
 export const dynamic = 'force-static';
 
@@ -30,6 +31,21 @@ export async function POST(req: Request) {
     if (event.event === 'payment.captured' || event.event === 'order.paid') {
       const paymentEntity = event.payload.payment?.entity || event.payload.order?.entity;
       const notes = paymentEntity.notes;
+
+      // Package bookings: confirm the booking (fallback if the browser closed before /api/bookings/verify ran).
+      // Must be handled before the subscription logic below, which keys off notes.agencyId.
+      if (notes?.type === 'package_booking') {
+        if (notes.bookingId) {
+          const orderId = event.payload.payment?.entity?.order_id || event.payload.order?.entity?.id;
+          const paymentId = event.payload.payment?.entity?.id || '';
+          try {
+            await markBookingPaid({ bookingId: notes.bookingId, orderId, paymentId, source: 'webhook' });
+          } catch (e: any) {
+            console.error('[Webhook] Failed to confirm package booking:', notes.bookingId, e?.message || e);
+          }
+        }
+        return NextResponse.json({ received: true });
+      }
 
       if (!notes || !notes.agencyId) {
          return NextResponse.json({ received: true, note: 'No agency info attached' });

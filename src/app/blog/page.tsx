@@ -5,7 +5,7 @@ import Footer from '@/components/Footer';
 
 const PROJECT_ID = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'travel-agent-management-29c27';
 
-export const revalidate = 60;
+export const revalidate = 300;
 
 export const metadata: Metadata = {
   title: 'Travel Blog | Expert Tips, Guides & Destinations | TripDM',

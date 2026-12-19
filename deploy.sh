@@ -7,9 +7,9 @@ set -e  # Exit on any error
 
 # Configuration
 PROJECT_ID="travel-agent-management-29c27"
-SERVICE_NAME="travel-agency-backend"
-REGION="asia-south1"
-IMAGE_NAME="gcr.io/${PROJECT_ID}/${SERVICE_NAME}:latest"
+SERVICE_NAME="tripdm"
+REGION="asia-east1"
+IMAGE_NAME="asia-east1-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}:latest"
 
 echo "🚀 Starting Travel Agency Backend Deployment"
 echo "=============================================="
@@ -34,7 +34,7 @@ gcloud run deploy "${SERVICE_NAME}" \
   --region="${REGION}" \
   --platform=managed \
   --allow-unauthenticated \
-  --min-instances=1 \
+  --min-instances=0 \
   --set-env-vars="\
 FIREBASE_PROJECT_ID=travel-agent-management-29c27,\
 FIREBASE_PRIVATE_KEY_ID=378a6232878d58b0af992d313cd69b66255638ce,\

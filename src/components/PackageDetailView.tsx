@@ -44,6 +44,7 @@ import {
   User,
   Maximize2,
   Sparkles,
+  CalendarCheck,
 } from 'lucide-react';
 
 interface PackageDetailViewProps {
@@ -979,6 +980,23 @@ export default function PackageDetailView({
     ? (!isNaN(Number(rawCost)) ? Math.round(Number(rawCost)).toString() : String(rawCost))
     : null;
 
+  // Packages with a price can be booked & paid online (Book Now sits beside Inquire)
+  const canBook = !isPreview && !!onBook && !!displayPrice;
+  const handleBookClick = () => {
+    if (!onBook) return;
+    event({
+      action: 'book_now_click',
+      category: 'booking',
+      label: listing.title || listing.id,
+    });
+    onBook({
+      ...listing,
+      agencyName: activeAgencyName,
+      agencyData: activeAgencyData,
+      agencyId: listing.agencyId || listing.userId,
+    });
+  };
+
   // Compact info items for sidebar (all 7 required fields)
   const infoItems = [
     {
@@ -1487,7 +1505,19 @@ export default function PackageDetailView({
                     )}
                   </div>
                 </div>
-                {!isPreview && onChat && (
+                {!isPreview && (onChat || canBook) && (
+                <div className="flex gap-2">
+                {canBook && (
+                  <button
+                    onClick={handleBookClick}
+                    className="flex-1 flex items-center justify-center gap-2 bg-white border border-orange-500 text-orange-600 hover:bg-orange-50 hover:text-orange-700 font-bold py-3 text-sm cursor-pointer shadow-sm transition-colors"
+                    style={{ borderRadius: '6px', fontFamily: "'DM Sans', sans-serif" }}
+                  >
+                    <CalendarCheck className="h-4 w-4" />
+                    <span>Book Now</span>
+                  </button>
+                )}
+                {onChat && (
                   <button
                     onClick={() => {
                       onChat({
@@ -1498,12 +1528,14 @@ export default function PackageDetailView({
                         agencyLogo: activeAgencyData?.logoUrl || activeAgencyData?.agencyLogo || activeAgencyData?.avatarUrl || listing.agencyLogo || listing.logoUrl || null,
                       });
                     }}
-                    className="btn-wavy-chat w-full flex items-center justify-center gap-2.5 text-white font-bold py-3 text-sm cursor-pointer border border-amber-300/40 shadow-lg"
+                    className="btn-wavy-chat flex-1 flex items-center justify-center gap-2.5 text-white font-bold py-3 text-sm cursor-pointer border border-amber-300/40 shadow-lg"
                     style={{ borderRadius: '6px', fontFamily: "'DM Sans', sans-serif" }}
                   >
                     <MessageCircle className="h-4 w-4 icon-wavy" />
-                    <span>Chat with Agency</span>
+                    <span>Inquire</span>
                   </button>
+                )}
+                </div>
                 )}
               </div>
             </div>
@@ -1914,7 +1946,18 @@ export default function PackageDetailView({
             )}
           </div>
 
-          {/* Bottom Row: Full-width Chat with Agency Button with Wavy Animation */}
+          {/* Bottom Row: Book Now + Inquire side by side */}
+          <div className="flex gap-2">
+          {canBook && (
+            <button
+              onClick={handleBookClick}
+              className="flex-1 flex items-center justify-center gap-2 bg-white border border-orange-500 text-orange-600 hover:bg-orange-50 font-bold py-3 px-4 text-sm cursor-pointer shadow-md"
+              style={{ borderRadius: '6px', fontFamily: "'DM Sans', sans-serif" }}
+            >
+              <CalendarCheck className="h-4 w-4 shrink-0" />
+              <span className="tracking-wide">Book Now</span>
+            </button>
+          )}
           <button
             onClick={() => {
               event({
@@ -1934,25 +1977,38 @@ export default function PackageDetailView({
                 window.location.href = `/?action=chat&agencyId=${listing.agencyId || listing.userId}&agencyName=${encodeURIComponent(activeAgencyName)}`;
               }
             }}
-            className="btn-wavy-chat w-full flex items-center justify-center gap-2 text-white font-bold py-3 px-4 text-sm border border-amber-300/40 cursor-pointer shadow-md"
+            className="btn-wavy-chat flex-1 flex items-center justify-center gap-2 text-white font-bold py-3 px-4 text-sm border border-amber-300/40 cursor-pointer shadow-md"
             style={{
               borderRadius: '6px',
               fontFamily: "'DM Sans', sans-serif"
             }}
           >
             <MessageCircle className="h-4 w-4 shrink-0 icon-wavy" />
-            <span className="tracking-wide">Chat with Agency</span>
+            <span className="tracking-wide">Inquire</span>
           </button>
+          </div>
         </div>
       )}
 
       {/* ─── DESKTOP SCROLL-TRIGGERED FLOATING CHAT POPUP WITH AGENCY LOGO ───────────────────── */}
       {!isPreview && onChat && (
         <div
-          className={`hidden md:block fixed bottom-6 right-2 sm:right-3 z-[150] transition-all duration-500 ease-out ${
+          className={`hidden md:flex items-center gap-2 fixed bottom-6 right-2 sm:right-3 z-[150] transition-all duration-500 ease-out ${
             showStickyBar ? 'translate-y-0 opacity-100 scale-100' : 'translate-y-12 opacity-0 scale-90 pointer-events-none'
           }`}
         >
+          {canBook && (
+            <button
+              onClick={handleBookClick}
+              className="flex items-center gap-2 h-14 px-5 bg-white border border-orange-500 text-orange-600 hover:bg-orange-50 font-black text-xs shadow-[0_10px_30px_rgba(234,88,12,0.25)] cursor-pointer rounded-lg"
+            >
+              <CalendarCheck className="h-4 w-4" />
+              <span className="flex flex-col text-left leading-tight">
+                <span>Book Now</span>
+                {displayPrice && <span className="text-[10px] font-bold text-stone-500">{currencySymbol}{displayPrice} / person</span>}
+              </span>
+            </button>
+          )}
           <button
             onClick={() => {
               event({
@@ -1990,7 +2046,7 @@ export default function PackageDetailView({
                 {activeAgencyName}
               </span>
               <span className="text-xs font-black text-white flex items-center gap-1.5 leading-snug drop-shadow-sm">
-                <span>Chat with Agency</span>
+                <span>Inquire</span>
                 <MessageCircle className="h-3.5 w-3.5 text-amber-200 group-hover:translate-x-0.5 transition-transform icon-wavy" />
               </span>
             </div>

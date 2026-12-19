@@ -19,6 +19,24 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        source: '/:path(favicon\\.ico|icon\\.png|tripdm-logo\\.png|manifest\\.json)',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000',
+          },
+        ],
+      },
+      {
+        source: '/:path(.*\\.(?:jpg|jpeg|png|webp|svg|ico))',
+        headers: [
+          {
+            key: 'Cache-Control',
+            value: 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000',
+          },
+        ],
+      },
+      {
         source: '/(.*)',
         headers: [
           {
@@ -31,6 +49,24 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
+      {
+        source: '/',
+        has: [{ type: 'query', key: 'section', value: 'destinations' }],
+        destination: '/destinations',
+        permanent: true,
+      },
+      {
+        source: '/',
+        has: [{ type: 'query', key: 'section', value: 'agents' }],
+        destination: '/travel-agents',
+        permanent: true,
+      },
+      {
+        source: '/',
+        has: [{ type: 'query', key: 'section', value: 'how-it-works' }],
+        destination: '/how-it-works',
+        permanent: true,
+      },
       {
         source: '/d',
         destination: '/destinations',

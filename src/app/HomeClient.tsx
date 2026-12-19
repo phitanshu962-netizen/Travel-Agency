@@ -32,6 +32,9 @@ import AdminItineraryPhotoManager from '@/components/AdminItineraryPhotoManager'
 import AdminBlogPhotoManager from '@/components/AdminBlogPhotoManager';
 import AdminDestinationStories from '@/components/AdminDestinationStories';
 import CheckoutModal from '@/components/CheckoutModal';
+import BookingModal from '@/components/BookingModal';
+import BookingsPanel from '@/components/bookings/BookingsPanel';
+import { updateBookingStatus } from '@/lib/bookingsClient';
 import AgencyWelcomeModal from '@/components/AgencyWelcomeModal';
 import LandingDiscovery from '@/components/LandingDiscovery';
 import MobileBottomNav from '@/components/MobileBottomNav';
@@ -118,10 +121,11 @@ import {
   LogOut,
   ChevronRight,
   Image as ImageIcon,
-  BookOpen
+  BookOpen,
+  CalendarCheck
 } from 'lucide-react';
 import { collection, query, where, getDocs, updateDoc, doc, getDoc, addDoc, deleteDoc, onSnapshot, orderBy, setDoc } from 'firebase/firestore';
-import { getDbInstance } from '@/lib/firebase';
+import { getDbInstance, getAuthInstance } from '@/lib/firebase';
 import { compressMultipleImages, isValidImageFile, validateFileSize } from '@/lib/imageUtils';
 
 const BUYER_QUICK_REPLIES = [
@@ -178,6 +182,84 @@ const formatChatDateDivider = (timestamp: any) => {
   
   return date.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' });
 };
+
+/**
+ * Subscribe to only the authenticated user's own web + mobile chat messages
+ * using equality filters allowed by Firestore security rules.
+ */
+function subscribeScopedChatMessages(
+  dbInstance: any,
+  uid: string,
+  onMessages: (messages: any[]) => void,
+  label: string
+) {
+  let sentWeb: any[] = [];
+  let recvWeb: any[] = [];
+  let sentMob: any[] = [];
+  let recvMob: any[] = [];
+
+  const emit = () => {
+    const byId = new Map<string, any>();
+    for (const msg of [...sentWeb, ...recvWeb, ...sentMob, ...recvMob]) {
+      byId.set(msg.id, msg);
+    }
+    onMessages(Array.from(byId.values()));
+  };
+
+  const mapMob = (docSnap: any) => {
+    const msgData = docSnap.data();
+    const chatId = [msgData.from_user_id, msgData.to_user_id].sort().join('_');
+    return {
+      id: docSnap.id,
+      text: msgData.content,
+      sender: msgData.from_user_id,
+      receiverId: msgData.to_user_id,
+      chatId,
+      timestamp: msgData.timestamp,
+      status: msgData.status,
+      isMobile: true,
+    };
+  };
+
+  const unsubs = [
+    onSnapshot(
+      query(collection(dbInstance, 'messages'), where('sender', '==', uid)),
+      (snap) => {
+        sentWeb = snap.docs.map((d) => ({ id: d.id, ...d.data(), isWeb: true }));
+        emit();
+      },
+      (err) => console.warn(`${label} sent web messages listener warning:`, err?.message || err)
+    ),
+    onSnapshot(
+      query(collection(dbInstance, 'messages'), where('receiverId', '==', uid)),
+      (snap) => {
+        recvWeb = snap.docs.map((d) => ({ id: d.id, ...d.data(), isWeb: true }));
+        emit();
+      },
+      (err) => console.warn(`${label} received web messages listener warning:`, err?.message || err)
+    ),
+    onSnapshot(
+      query(collection(dbInstance, 'chat_messages'), where('from_user_id', '==', uid)),
+      (snap) => {
+        sentMob = snap.docs.map(mapMob);
+        emit();
+      },
+      (err) => console.warn(`${label} sent mobile messages listener warning:`, err?.message || err)
+    ),
+    onSnapshot(
+      query(collection(dbInstance, 'chat_messages'), where('to_user_id', '==', uid)),
+      (snap) => {
+        recvMob = snap.docs.map(mapMob);
+        emit();
+      },
+      (err) => console.warn(`${label} received mobile messages listener warning:`, err?.message || err)
+    ),
+  ];
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
+}
 
 const getTabIcon = (id: string, className?: string) => {
   switch (id) {
@@ -463,7 +545,9 @@ export default function HomeClient({
   const [fromSection, setFromSection] = useState('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [agencyMobileMenuOpen, setAgencyMobileMenuOpen] = useState(false);
-  const [pricingConfig, setPricingConfig] = useState({ starterPrice: 2000, premiumPrice: 5000, vipPrice: 10000, addonCreditPrice: 1 });
+  const [pricingConfig, setPricingConfig] = useState({ starterPrice: 2000, premiumPrice: 5000, vipPrice: 10000, addonCreditPrice: 1, usdToInrRate: 84 });
+  const [adminBookings, setAdminBookings] = useState<any[]>([]);
+  const [adminBookingsLoading, setAdminBookingsLoading] = useState(true);
 
   const [selectedAgencyProfile, setSelectedAgencyProfile] = useState<any>(() => {
     const targetAgencyId = defaultAgencyId || agencyIdParam || (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('agencyId') : null);
@@ -629,7 +713,7 @@ export default function HomeClient({
       try {
         sessionStorage.setItem('tripdm_agency_users_cache', JSON.stringify(normalized));
       } catch (_) {}
-    } else {
+    } else if (allAgencies.length === 0) {
       const dbInstance = getDbInstance();
       if (!dbInstance) return;
       const q = query(collection(dbInstance, 'users'), where('role', '==', 'agency'));
@@ -821,7 +905,7 @@ export default function HomeClient({
 
   const fetchPricingConfig = async () => {
     try {
-      const response = await fetch('/api/admin/get-config', { cache: 'no-store' });
+      const response = await fetch('/api/admin/get-config');
       if (response.ok) {
         const data = await response.json();
         if (data && typeof data === 'object') {
@@ -832,6 +916,7 @@ export default function HomeClient({
             premiumPrice: Number(data.premiumPrice) || prev.premiumPrice,
             vipPrice: Number(data.vipPrice) || prev.vipPrice,
             addonCreditPrice: Number(data.addonCreditPrice) || prev.addonCreditPrice,
+            usdToInrRate: Number(data.usdToInrRate) || prev.usdToInrRate,
           }));
         }
       }
@@ -841,8 +926,10 @@ export default function HomeClient({
   };
 
   useEffect(() => {
-    fetchPricingConfig();
-  }, [agencyActiveSection, userActiveSection, routeMode]);
+    if (routeMode === 'agency' || routeMode === 'admin' || userData?.role === 'agency' || userData?.role === 'admin') {
+      fetchPricingConfig();
+    }
+  }, [routeMode, userData?.role]);
 
   // Lock background scroll when mobile sidebar drawer is open & handle Escape key
   useEffect(() => {
@@ -1086,25 +1173,8 @@ export default function HomeClient({
   const [tempPhotoFiles, setTempPhotoFiles] = useState<File[]>([]);
   const [showBookingForm, setShowBookingForm] = useState(false);
   const [bookingListing, setBookingListing] = useState<any>(null);
-  const [bookingStep, setBookingStep] = useState(1);
-  const [bookingData, setBookingData] = useState({
-    travelers: 1,
-    travelDate: '',
-    specialRequests: '',
-    contactName: '',
-    contactEmail: '',
-    contactPhone: '',
-    preferences: [] as string[],
-    paymentMethod: 'pay_later',
-    insurance: false,
-    termsAccepted: false,
-    emergencyContact: '',
-    dietaryRestrictions: '',
-    accessibilityNeeds: '',
-    bookingNotes: ''
-  });
-  const [bookingLoading, setBookingLoading] = useState(false);
-  const [bookingError, setBookingError] = useState('');
+  // Package picked for booking while logged out; the modal opens once login completes.
+  const [pendingBookingListing, setPendingBookingListing] = useState<any>(null);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [agencyBookings, setAgencyBookings] = useState<any[]>([]);
   const [userBookings, setUserBookings] = useState<any[]>([]);
@@ -1417,7 +1487,8 @@ export default function HomeClient({
       const tabParam = urlParams.get('tab');
       const targetUserId = urlParams.get('userId') || urlParams.get('customerId');
       const agencyNameParam = urlParams.get('agencyName');
-      const bookListingId = urlParams.get('book');
+      // Accept both /?book=<id> and /?action=book&packageId=<id> (used by the standalone /package/[id] page)
+      const bookListingId = urlParams.get('book') || (actionParam === 'book' ? urlParams.get('packageId') : null);
       const wishlistListingId = urlParams.get('wishlist');
       
       let shouldCleanUrl = false;
@@ -1495,10 +1566,10 @@ export default function HomeClient({
         // Find the listing from the fetched listings
         const listingToBook = listings.find(l => l.id === bookListingId);
         if (listingToBook) {
-          setBookingListing(listingToBook);
-          setShowBookingForm(true);
+          startBooking(listingToBook);
         }
-        shouldCleanUrl = true;
+        // Keep the param until listings have loaded, otherwise the booking would be lost.
+        if (listingToBook || listings.length > 0) shouldCleanUrl = true;
       }
 
       if (wishlistListingId) {
@@ -1709,7 +1780,7 @@ export default function HomeClient({
 
   // ─── Modal, Drawer & In-App View Hardware Back Button Handlers ───
   useModalBackHandler(showAuthModal, () => setShowAuthModal(false), 'auth_modal');
-  useModalBackHandler(showBookingForm, () => setShowBookingForm(false), 'booking_form');
+  useModalBackHandler(showBookingForm, () => { setShowBookingForm(false); setBookingListing(null); }, 'booking_form');
   useModalBackHandler(showComparison, () => setShowComparison(false), 'package_comparison');
   useModalBackHandler(showPincodeModal, () => setShowPincodeModal(false), 'pincode_modal');
   useModalBackHandler(showReviewModal, () => setShowReviewModal(false), 'review_modal');
@@ -3047,63 +3118,7 @@ export default function HomeClient({
         setUserConversations(conversations);
       };
 
-      let webMsgs: any[] = [];
-      let mobileMsgs: any[] = [];
-      const combineAndProcess = () => {
-        const combined = [...webMsgs, ...mobileMsgs];
-        const unique = combined.filter((msg, index, self) =>
-          index === self.findIndex(m => m.id === msg.id)
-        );
-        processMessages(unique);
-      };
-
-      // Listen to web app messages collection
-      const unsubscribeWebMessages = onSnapshot(collection(dbInstance, 'messages'), (snapshot) => {
-        const msgs: any[] = [];
-        snapshot.forEach((doc) => {
-          const msgData = doc.data();
-          // Include messages where user is sender OR receiver
-          if (msgData.sender === user.uid || msgData.receiverId === user.uid) {
-            msgs.push({ id: doc.id, ...msgData, isWeb: true });
-          }
-        });
-        webMsgs = msgs;
-        combineAndProcess();
-      }, (err) => {
-        console.warn('Web messages listener warning:', err?.message || err);
-      });
-
-      // Also listen to mobile app messages collection (chat_messages)
-      const unsubscribeMobileMessages = onSnapshot(collection(dbInstance, 'chat_messages'), (snapshot) => {
-        const msgs: any[] = [];
-        snapshot.forEach((doc) => {
-          const msgData = doc.data();
-          // Convert mobile app format to web app format
-          // Include messages where user is sender OR receiver
-          if (msgData.from_user_id === user.uid || msgData.to_user_id === user.uid) {
-            const chatId = [msgData.from_user_id, msgData.to_user_id].sort().join('_');
-            msgs.push({
-              id: doc.id,
-              text: msgData.content,
-              sender: msgData.from_user_id,
-              receiverId: msgData.to_user_id,
-              chatId: chatId,
-              timestamp: msgData.timestamp,
-              status: msgData.status,
-              isMobile: true
-            });
-          }
-        });
-        mobileMsgs = msgs;
-        combineAndProcess();
-      }, (err) => {
-        console.warn('Mobile messages listener warning:', err?.message || err);
-      });
-
-      return () => {
-        unsubscribeWebMessages();
-        unsubscribeMobileMessages();
-      };
+      return subscribeScopedChatMessages(dbInstance, user.uid, processMessages, 'User');
     }
   }, [user?.uid, userData?.role]);
 
@@ -3194,63 +3209,7 @@ export default function HomeClient({
         }
       };
 
-      let webMsgs: any[] = [];
-      let mobileMsgs: any[] = [];
-      const combineAndProcess = () => {
-        const combined = [...webMsgs, ...mobileMsgs];
-        const unique = combined.filter((msg, index, self) =>
-          index === self.findIndex(m => m.id === msg.id)
-        );
-        processMessages(unique);
-      };
-
-      // Listen to web app messages collection
-      const unsubscribeWebMessages = onSnapshot(collection(dbInstance, 'messages'), (snapshot) => {
-        const msgs: any[] = [];
-        snapshot.forEach((doc) => {
-          const msgData = doc.data();
-          // Include messages where agency is sender OR receiver
-          if (msgData.sender === user.uid || msgData.receiverId === user.uid) {
-            msgs.push({ id: doc.id, ...msgData, isWeb: true });
-          }
-        });
-        webMsgs = msgs;
-        combineAndProcess();
-      }, (err) => {
-        console.warn('Agency web messages listener warning:', err?.message || err);
-      });
-
-      // Also listen to mobile app messages collection (chat_messages)
-      const unsubscribeMobileMessages = onSnapshot(collection(dbInstance, 'chat_messages'), (snapshot) => {
-        const msgs: any[] = [];
-        snapshot.forEach((doc) => {
-          const msgData = doc.data();
-          // Convert mobile app format to web app format
-          // Include messages where agency is sender OR receiver
-          if (msgData.from_user_id === user.uid || msgData.to_user_id === user.uid) {
-            const chatId = [msgData.from_user_id, msgData.to_user_id].sort().join('_');
-            msgs.push({
-              id: doc.id,
-              text: msgData.content,
-              sender: msgData.from_user_id,
-              receiverId: msgData.to_user_id,
-              chatId: chatId,
-              timestamp: msgData.timestamp,
-              status: msgData.status,
-              isMobile: true
-            });
-          }
-        });
-        mobileMsgs = msgs;
-        combineAndProcess();
-      }, (err) => {
-        console.warn('Agency mobile messages listener warning:', err?.message || err);
-      });
-
-      return () => {
-        unsubscribeWebMessages();
-        unsubscribeMobileMessages();
-      };
+      return subscribeScopedChatMessages(dbInstance, user.uid, processMessages, 'Agency');
     }
   }, [user?.uid, userData?.role, userData?.approved]);
 
@@ -3264,23 +3223,44 @@ export default function HomeClient({
       const listingsQuery = query(collection(dbInstance, 'listings'), where('approved', '==', true));
 
       const unsubscribe = onSnapshot(listingsQuery, async (snapshot) => {
-        const listingsData = await Promise.all(snapshot.docs.map(async (docSnapshot) => {
-          const listingData = docSnapshot.data() as any;
-          // Get agency name and logo
-          let agencyName = listingData.agencyName || 'Unknown Agency';
-          let agencyLogo = listingData.agencyLogo || listingData.logoUrl || null;
-          let agencyData: any = listingData.agencyData || null;
-          try {
-            const agencyDoc = await getDoc(doc(dbInstance, 'users', listingData.agencyId));
-            if (agencyDoc.exists()) {
-              agencyData = agencyDoc.data() as any;
-              agencyName = agencyData?.companyName || agencyData?.name || agencyData?.displayName || agencyName;
-              agencyLogo = agencyData?.logoUrl || agencyData?.agencyLogo || agencyData?.avatarUrl || agencyLogo;
-            }
-          } catch {}
+        const agencyById = new Map<string, any>();
+        allAgencies.forEach((ag: any) => {
+          if (ag?.id) agencyById.set(ag.id, ag);
+        });
 
-          return { id: docSnapshot.id, ...listingData, agencyName, agencyLogo, agencyData };
-        }));
+        const missingAgencyIds = new Set<string>();
+        snapshot.docs.forEach((docSnapshot) => {
+          const listingData = docSnapshot.data() as any;
+          const agId = listingData.agencyId || listingData.userId;
+          if (agId && !agencyById.has(agId) && !listingData.agencyData) {
+            missingAgencyIds.add(agId);
+          }
+        });
+
+        if (missingAgencyIds.size > 0) {
+          await Promise.all(
+            Array.from(missingAgencyIds).map(async (agId) => {
+              try {
+                const agencyDoc = await getDoc(doc(dbInstance, 'users', agId));
+                if (agencyDoc.exists()) {
+                  agencyById.set(agId, { id: agencyDoc.id, ...(agencyDoc.data() as any) });
+                }
+              } catch {}
+            })
+          );
+        }
+
+        const listingsData = snapshot.docs.map((docSnapshot) => {
+          const listingData = docSnapshot.data() as any;
+          const agId = listingData.agencyId || listingData.userId;
+          const ag = (agId && agencyById.get(agId)) || listingData.agencyData || null;
+          const agencyName =
+            listingData.agencyName || ag?.companyName || ag?.name || ag?.displayName || 'Unknown Agency';
+          const agencyLogo =
+            listingData.agencyLogo || listingData.logoUrl || ag?.logoUrl || ag?.agencyLogo || ag?.avatarUrl || null;
+
+          return { id: docSnapshot.id, ...listingData, agencyName, agencyLogo, agencyData: ag };
+        });
         setListings(listingsData);
       }, (err) => {
         console.warn('Listings listener note:', err?.message || err);
@@ -3311,25 +3291,45 @@ export default function HomeClient({
   }, [user?.uid, userData?.role, userData?.approved]);
 
   useEffect(() => {
-    // Fetch agency's bookings - only if approved
+    // Agency's package bookings - live, so a new paid booking appears immediately
     if (user && userData?.role === 'agency' && userData?.approved) {
-      const fetchAgencyBookings = async () => {
-        try {
-          const dbInstance = getDbInstance();
-          if (!dbInstance) return;
-          const bookingsQuery = query(collection(dbInstance, 'bookings'), where('agencyId', '==', user.uid));
-          const querySnapshot = await getDocs(bookingsQuery);
-          const bookingsData = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-          // Sort bookings by createdAt in descending order (most recent first)
-          bookingsData.sort((a, b) => new Date((b as any).createdAt).getTime() - new Date((a as any).createdAt).getTime());
+      const dbInstance = getDbInstance();
+      if (!dbInstance) return;
+      const bookingsQuery = query(collection(dbInstance, 'bookings'), where('agencyId', '==', user.uid));
+      const unsubscribe = onSnapshot(
+        bookingsQuery,
+        (snapshot) => {
+          // Checkouts that were never paid are not bookings for the agency yet.
+          const bookingsData = snapshot.docs
+            .map((d) => ({ id: d.id, ...(d.data() as any) }))
+            .filter((b: any) => b.status !== 'payment_failed' && b.status !== 'pending_payment');
           setAgencyBookings(bookingsData);
-        } catch (error) {
-          // Ignore cancelled requests on logout
-        }
-      };
-      fetchAgencyBookings();
+        },
+        (error) => console.error('Error listening to agency bookings:', error)
+      );
+      return () => unsubscribe();
     }
   }, [user?.uid, userData?.role, userData?.approved]);
+
+  // Admin: all package bookings across agencies, live
+  useEffect(() => {
+    if (!(user && userData?.role === 'admin')) return;
+    const dbInstance = getDbInstance();
+    if (!dbInstance) return;
+    setAdminBookingsLoading(true);
+    const unsubscribe = onSnapshot(
+      collection(dbInstance, 'bookings'),
+      (snapshot) => {
+        setAdminBookings(snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as any) })));
+        setAdminBookingsLoading(false);
+      },
+      (error) => {
+        console.error('Error listening to bookings (admin):', error);
+        setAdminBookingsLoading(false);
+      }
+    );
+    return () => unsubscribe();
+  }, [user?.uid, userData?.role]);
 
   const approveAgency = async (id: string) => {
     try {
@@ -3840,102 +3840,34 @@ export default function HomeClient({
   };
 
   const startBooking = (listing: any) => {
+    if (!listing) return;
+    if (!user) {
+      setPendingBookingListing(listing);
+      setAuthModalTab('login');
+      setShowAuthModal(true);
+      return;
+    }
+    if (userData?.role === 'agency' || userData?.role === 'admin') {
+      alert('Bookings can only be made from a traveler account.');
+      return;
+    }
     setBookingListing(listing);
     setShowBookingForm(true);
-    setBookingStep(1);
-    // Pre-fill user data
-    setBookingData({
-      travelers: 1,
-      travelDate: '',
-      specialRequests: '',
-      contactName: userData?.name || '',
-      contactEmail: user?.email || '',
-      contactPhone: '',
-      preferences: [],
-      paymentMethod: 'pay_later',
-      insurance: false,
-      termsAccepted: false,
-      emergencyContact: '',
-      dietaryRestrictions: '',
-      accessibilityNeeds: '',
-      bookingNotes: ''
-    });
   };
 
-  const nextBookingStep = () => {
-    if (bookingStep < 4) {
-      setBookingStep(bookingStep + 1);
+  const closeBookingModal = () => {
+    setShowBookingForm(false);
+    setBookingListing(null);
+  };
+
+  // Resume a booking that was started before logging in.
+  useEffect(() => {
+    if (user?.uid && userData?.role && pendingBookingListing) {
+      const listing = pendingBookingListing;
+      setPendingBookingListing(null);
+      startBooking(listing);
     }
-  };
-
-  const prevBookingStep = () => {
-    if (bookingStep > 1) {
-      setBookingStep(bookingStep - 1);
-    }
-  };
-
-  const submitBooking = async () => {
-    if (!user || !bookingListing) return;
-
-    try {
-      // Debug: Log the booking listing data
-      console.log('Booking listing data:', bookingListing);
-
-      const bookingDoc = {
-        userId: user.uid,
-        userName: bookingData.contactName,
-        userEmail: bookingData.contactEmail,
-        userPhone: bookingData.contactPhone,
-        listingId: bookingListing.id,
-        listingTitle: bookingListing.title || 'Unknown Package',
-        agencyId: bookingListing.agencyId,
-        agencyName: bookingListing.agencyName || 'Unknown Agency',
-        packageType: bookingListing.packageType || 'domestic', // Save package type for currency display
-        travelers: bookingData.travelers,
-        travelDate: bookingData.travelDate,
-        specialRequests: bookingData.specialRequests,
-        preferences: bookingData.preferences,
-        totalAmount: parseFloat(bookingListing.price || bookingListing.cost || '0') * bookingData.travelers,
-        status: 'pending',
-        createdAt: new Date(),
-        bookingReference: `BK${Date.now().toString().slice(-6)}`,
-      };
-
-      console.log('Booking document to be created:', bookingDoc);
-
-      const dbInstance = getDbInstance();
-      if (!dbInstance) return;
-      await addDoc(collection(dbInstance, 'bookings'), bookingDoc);
-
-      alert(`Booking submitted successfully! Reference: ${bookingDoc.bookingReference}`);
-      setShowBookingForm(false);
-      setBookingListing(null);
-      setBookingStep(1);
-      setBookingData({
-        travelers: 1,
-        travelDate: '',
-        specialRequests: '',
-        contactName: '',
-        contactEmail: '',
-        contactPhone: '',
-        preferences: [],
-        paymentMethod: 'pay_later',
-        insurance: false,
-        termsAccepted: false,
-        emergencyContact: '',
-        dietaryRestrictions: '',
-        accessibilityNeeds: '',
-        bookingNotes: ''
-      });
-
-      // Note: Real-time listener will automatically update the bookings list
-      // No need to manually refresh as onSnapshot is now being used
-
-    } catch (error) {
-      console.error('Error submitting booking:', error);
-      alert('Failed to submit booking. Please try again.');
-    }
-  };
+  }, [user?.uid, userData?.role, pendingBookingListing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const submitSupportTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -4143,6 +4075,23 @@ export default function HomeClient({
                   )}
                 </button>
                 <button
+                  onClick={() => setActiveSection('bookings')}
+                  className={`w-full text-left px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center justify-between gap-3 ${activeSection === 'bookings'
+                      ? 'bg-blue-50 text-blue-700'
+                      : 'text-gray-700 hover:bg-gray-100'
+                    }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <CalendarCheck className="h-4 w-4 text-orange-500" />
+                    <span>Bookings</span>
+                  </div>
+                  {adminBookings.filter((b: any) => b.refundDue).length > 0 && (
+                    <span className="bg-red-100 text-red-700 text-xs px-2 py-0.5 rounded-full font-bold" title="Refunds due">
+                      {adminBookings.filter((b: any) => b.refundDue).length}
+                    </span>
+                  )}
+                </button>
+                <button
                   onClick={() => setActiveSection('coupons')}
                   className={`w-full text-left px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-3 ${activeSection === 'coupons'
                       ? 'bg-blue-50 text-blue-700'
@@ -4191,6 +4140,7 @@ export default function HomeClient({
                 {activeSection === 'itinerary_photos' && 'Itinerary Photo Manager'}
                 {activeSection === 'blog_photos' && 'Blog Photo Manager'}
                 {activeSection === 'coupons' && 'Coupon & Discount Management'}
+                {activeSection === 'bookings' && 'Package Bookings'}
                 {activeSection === 'destination_stories' && 'Destination Stories Generator & Manager'}
 
               </h1>
@@ -5232,6 +5182,16 @@ export default function HomeClient({
                 />
               )}
               {activeSection === 'coupons' && <AdminCouponManagement />}
+              {activeSection === 'bookings' && (
+                <BookingsPanel
+                  bookings={adminBookings}
+                  viewer="admin"
+                  loading={adminBookingsLoading}
+                  onStatusChange={async (b, status) => { await updateBookingStatus(b.id, status, 'Changed by admin'); }}
+                  emptyTitle="No bookings yet"
+                  emptyText="Package bookings from all agencies will appear here."
+                />
+              )}
               {activeSection === 'destination_stories' && (
                 <AdminDestinationStories packages={listings} />
               )}
@@ -5285,11 +5245,24 @@ export default function HomeClient({
                         </div>
                       </div>
 
+                      <div>
+                        <h3 className="text-lg font-semibold mb-1 text-blue-700">Package Bookings</h3>
+                        <p className="text-xs text-gray-500 mb-4">International packages are priced in USD. Razorpay charges travelers in INR at this rate.</p>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                          <div>
+                            <Label>USD → INR rate</Label>
+                            <Input type="number" min={1} step="0.01" value={pricingConfig.usdToInrRate} onChange={(e) => setPricingConfig({...pricingConfig, usdToInrRate: parseFloat(e.target.value) || 0})} />
+                          </div>
+                        </div>
+                      </div>
+
                       <Button onClick={async () => {
                         try {
+                          if (!(pricingConfig.usdToInrRate > 0)) throw new Error('USD → INR rate must be greater than 0');
+                          const idToken = await getAuthInstance()?.currentUser?.getIdToken();
                           const response = await fetch('/api/admin/save-config/', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
                             body: JSON.stringify(pricingConfig)
                           });
                           if (!response.ok) throw new Error('Failed to save configuration');
@@ -5670,6 +5643,46 @@ export default function HomeClient({
                     </div>
                   </button>
 
+                  {/* My Bookings (travelers) */}
+                  {(!userData || userData.role === 'user') && (
+                    <button
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        if (!user) {
+                          setAuthModalTab('login');
+                          setShowAuthModal(true);
+                          return;
+                        }
+                        setFromSection(userActiveSection);
+                        setViewingListing(null);
+                        setUserActiveSection('bookings');
+                        setShowComparison(false);
+                        if (typeof window !== 'undefined') {
+                          window.history.pushState({ section: 'bookings' }, '', '/?section=bookings');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all ${
+                        userActiveSection === 'bookings'
+                          ? 'bg-slate-100 text-slate-900 font-bold'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <CalendarCheck className="h-4 w-4 text-slate-700" />
+                        <span>My Bookings</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {userBookings.filter((b: any) => b.status === 'confirmed').length > 0 && (
+                          <span className="bg-slate-200 text-slate-800 text-xs font-bold px-2 py-0.5 rounded-full">
+                            {userBookings.filter((b: any) => b.status === 'confirmed').length}
+                          </span>
+                        )}
+                        <ChevronRight className="h-4 w-4 text-slate-300" />
+                      </div>
+                    </button>
+                  )}
+
                   {/* Messages (Only for non-agency users / travelers) */}
                   {(!userData || userData.role !== 'agency') && (
                     <button
@@ -5866,6 +5879,31 @@ export default function HomeClient({
 
               {/* Right Links */}
               <div className="flex items-center gap-4 lg:gap-5 shrink-0 z-10 ml-auto">
+                {/* My Bookings (travelers) */}
+                {user && (!userData || userData.role === 'user') && (
+                  <button
+                    type="button"
+                    className={`cursor-pointer relative p-1.5 transition-colors ${userActiveSection === 'bookings' ? 'text-orange-600' : 'text-slate-700 hover:text-slate-950'}`}
+                    style={{ borderRadius: '6px' }}
+                    onClick={() => {
+                      setFromSection(userActiveSection);
+                      setViewingListing(null);
+                      setUserActiveSection('bookings');
+                      if (typeof window !== 'undefined') {
+                        window.history.pushState({ section: 'bookings' }, '', '/?section=bookings');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
+                    }}
+                    aria-label="My Bookings"
+                    title="My Bookings"
+                  >
+                    <CalendarCheck className="h-5 w-5" />
+                    {userBookings.some((b: any) => b.status === 'confirmed') && (
+                      <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-orange-500 ring-2 ring-white" />
+                    )}
+                  </button>
+                )}
+
                 {/* Messages (Only for non-agency users / travelers) */}
                 {(!userData || userData.role !== 'agency') && (
                   <button
@@ -6135,7 +6173,7 @@ export default function HomeClient({
               )}
 
               {/* ─── MAIN LANDING PAGE HERO & HOW IT WORKS (TripDM Home) ─── */}
-              {userActiveSection === 'home' && !viewingListing && !showBookingForm && !showComparison && (
+              {userActiveSection === 'home' && !viewingListing && !showComparison && (
                 <LandingHome
                   listings={listings}
                   allDestinations={allDestinations}
@@ -6185,7 +6223,7 @@ export default function HomeClient({
               )}
 
               {/* ─── HOW IT WORKS PAGE VIEW ─── */}
-              {userActiveSection === 'how-it-works' && !viewingListing && !showBookingForm && !showComparison && (
+              {userActiveSection === 'how-it-works' && !viewingListing && !showComparison && (
                 <HowItWorksView
                   onNavigateToDestinations={(targetSearch) => {
                     setUserActiveSection('destinations');
@@ -6224,7 +6262,7 @@ export default function HomeClient({
               )}
 
               {/* ─── TRAVEL AGENTS DISCOVERY OR AGENCY PROFILE VIEW ─── */}
-              {userActiveSection === 'agents' && !viewingListing && !showBookingForm && !showComparison && (
+              {userActiveSection === 'agents' && !viewingListing && !showComparison && (
                 selectedAgencyProfile ? (
                   <AgencyProfileView
                     agency={selectedAgencyProfile}
@@ -6288,7 +6326,7 @@ export default function HomeClient({
               )}
 
               {/* ─── DESTINATIONS & PACKAGE DISCOVERY VIEW ─── */}
-              {(userActiveSection === 'listings' || userActiveSection === 'destinations') && !viewingListing && !showBookingForm && !showComparison && (
+              {(userActiveSection === 'listings' || userActiveSection === 'destinations') && !viewingListing && !showComparison && (
                 searchTerm.trim() !== '' ? (
                   <DestinationAgentsSearchView
                     destination={searchTerm}
@@ -6746,324 +6784,6 @@ export default function HomeClient({
                 )
               )}
 
-              {showBookingForm && (userActiveSection === 'listings' || userActiveSection === 'destinations' || userActiveSection === 'home') && (
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center">
-                      <Calendar className="mr-2 h-5 w-5 text-blue-600" />
-                      Book Your Trip - Step {bookingStep} of 4
-                    </CardTitle>
-                    <CardDescription>
-                      {bookingListing?.title} • By {bookingListing?.agencyName}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-6">
-                    {/* Progress Indicator */}
-                    <div className="flex items-center space-x-4 mb-6">
-                      {[1, 2, 3, 4].map((step) => (
-                        <div key={step} className="flex items-center">
-                          <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-semibold ${step <= bookingStep ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-500'
-                            }`}>
-                            {step}
-                          </div>
-                          {step < 4 && (
-                            <div className={`w-12 h-1 mx-2 ${step < bookingStep ? 'bg-blue-500' : 'bg-gray-200'
-                              }`} />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-
-                    {bookingStep === 1 && (
-                      <div className="space-y-4">
-                        <h3 className="text-lg font-semibold">Package Details</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <div>
-                            <Label htmlFor="travelers">Number of Travelers</Label>
-                            <select
-                              id="travelers"
-                              className="w-full p-2 border rounded-lg"
-                              value={bookingData.travelers}
-                              onChange={(e) => setBookingData({ ...bookingData, travelers: parseInt(e.target.value) })}
-                            >
-                              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(num => (
-                                <option key={num} value={num}>{num} {num === 1 ? 'Traveler' : 'Travelers'}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div>
-                            <Label htmlFor="travelDate">Preferred Travel Date</Label>
-                            <Input
-                              id="travelDate"
-                              type="date"
-                              value={bookingData.travelDate}
-                              onChange={(e) => setBookingData({ ...bookingData, travelDate: e.target.value })}
-                              min={new Date().toISOString().split('T')[0]}
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <Label htmlFor="specialRequests">Special Requests or Notes</Label>
-                          <textarea
-                            id="specialRequests"
-                            className="w-full p-2 border rounded-lg"
-                            rows={3}
-                            value={bookingData.specialRequests}
-                            onChange={(e) => setBookingData({ ...bookingData, specialRequests: e.target.value })}
-                            placeholder="Any special requirements, dietary restrictions, or preferences..."
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {bookingStep === 2 && (
-                      <div className="space-y-4">
-                        <h3 className="text-lg font-semibold">Travel Preferences</h3>
-                        <div className="space-y-3">
-                          <Label>Select your interests (optional)</Label>
-                          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                            {['Adventure', 'Culture', 'Food', 'Relaxation', 'Shopping', 'Nightlife'].map(pref => (
-                              <label key={pref} className="flex items-center space-x-2">
-                                <input
-                                  type="checkbox"
-                                  checked={bookingData.preferences.includes(pref)}
-                                  onChange={(e) => {
-                                    const newPrefs = e.target.checked
-                                      ? [...bookingData.preferences, pref]
-                                      : bookingData.preferences.filter(p => p !== pref);
-                                    setBookingData({ ...bookingData, preferences: newPrefs });
-                                  }}
-                                  className="rounded"
-                                />
-                                <span className="text-sm">{pref}</span>
-                              </label>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {bookingStep === 3 && (
-                      <div className="space-y-4">
-                        <h3 className="text-lg font-semibold">Contact Information</h3>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <div>
-                            <Label htmlFor="contactName">Full Name</Label>
-                            <Input
-                              id="contactName"
-                              value={bookingData.contactName}
-                              onChange={(e) => setBookingData({ ...bookingData, contactName: e.target.value })}
-                              placeholder="Enter your full name"
-                            />
-                          </div>
-                          <div>
-                            <Label htmlFor="contactEmail">Email Address</Label>
-                            <Input
-                              id="contactEmail"
-                              type="email"
-                              value={bookingData.contactEmail}
-                              onChange={(e) => setBookingData({ ...bookingData, contactEmail: e.target.value })}
-                              placeholder="Enter your email"
-                            />
-                          </div>
-                          <div className="md:col-span-2">
-                            <Label htmlFor="contactPhone">Phone Number</Label>
-                            <Input
-                              id="contactPhone"
-                              value={bookingData.contactPhone}
-                              onChange={(e) => setBookingData({ ...bookingData, contactPhone: e.target.value })}
-                              placeholder="Enter your phone number"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {bookingStep === 4 && (
-                      <div className="space-y-6">
-                        <h3 className="text-lg font-semibold">Booking Summary</h3>
-                        <div className="bg-gray-50 p-4 rounded-lg space-y-3">
-                          <div className="flex justify-between">
-                            <span>Package:</span>
-                            <span className="font-semibold">{bookingListing?.title}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Package Type:</span>
-                            <span className={`font-semibold ${bookingListing?.packageType === 'international' ? 'text-blue-600' : 'text-green-600'}`}>
-                              {bookingListing?.packageType === 'international' ? 'International' : 'Domestic'}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Travelers:</span>
-                            <span>{bookingData.travelers}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Travel Date:</span>
-                            <span>{bookingData.travelDate || 'Not specified'}</span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Price per person:</span>
-                            <span className="font-semibold">
-                              {bookingListing?.packageType === 'international' ? '$' : '₹'}
-                              {(bookingListing?.price || bookingListing?.cost || '0')}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Subtotal:</span>
-                            <span className="font-semibold">
-                              {bookingListing?.packageType === 'international' ? '$' : '₹'}
-                              {((parseFloat(bookingListing?.price || bookingListing?.cost || '0') * bookingData.travelers)).toFixed(2)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Service Fee (5%):</span>
-                            <span className="font-semibold">
-                              {bookingListing?.packageType === 'international' ? '$' : '₹'}
-                              {((parseFloat(bookingListing?.price || bookingListing?.cost || '0') * bookingData.travelers * 0.05)).toFixed(2)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between font-bold text-lg border-t pt-2">
-                            <span>Total Amount:</span>
-                            <span className="text-green-600 font-extrabold">
-                              {bookingListing?.packageType === 'international' ? '$' : '₹'}
-                              {((parseFloat(bookingListing?.price || bookingListing?.cost || '0') * bookingData.travelers * 1.05)).toFixed(2)}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* Additional User Features */}
-                        <div className="space-y-4">
-                          <h3 className="text-lg font-semibold">Additional Services</h3>
-
-                          {/* Travel Insurance */}
-                          <div className="flex items-center justify-between p-4 border rounded-lg">
-                            <div className="flex items-center space-x-3">
-                              <input
-                                type="checkbox"
-                                checked={bookingData.insurance}
-                                onChange={(e) => setBookingData({ ...bookingData, insurance: e.target.checked })}
-                                className="h-4 w-4 text-blue-600"
-                              />
-                              <div>
-                                <div className="font-medium">Travel Insurance</div>
-                                <div className="text-sm text-gray-600">Covers medical emergencies and trip cancellations</div>
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="font-semibold">
-                                {bookingListing?.packageType === 'international' ? '$' : '₹'}{(bookingData.travelers * 50).toFixed(2)}
-                              </div>
-                              <div className="text-xs text-gray-500">One-time fee</div>
-                            </div>
-                          </div>
-
-                          {/* Airport Transfer */}
-                          <div className="flex items-center justify-between p-4 border rounded-lg">
-                            <div className="flex items-center space-x-3">
-                              <input
-                                type="checkbox"
-                                checked={bookingData.paymentMethod === 'pay_later'}
-                                onChange={(e) => setBookingData({ ...bookingData, paymentMethod: e.target.checked ? 'pay_later' : 'pay_now' })}
-                                className="h-4 w-4 text-blue-600"
-                              />
-                              <div>
-                                <div className="font-medium">Airport Transfer</div>
-                                <div className="text-sm text-gray-600">Pickup and drop from airport</div>
-                              </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="font-semibold">
-                                {bookingListing?.packageType === 'international' ? '$' : '₹'}{(bookingData.travelers * 25).toFixed(2)}
-                              </div>
-                              <div className="text-xs text-gray-500">Round trip</div>
-                            </div>
-                          </div>
-
-                          {/* Special Requirements */}
-                          <div className="space-y-2">
-                            <Label htmlFor="emergencyContact">Emergency Contact</Label>
-                            <Input
-                              id="emergencyContact"
-                              placeholder="Emergency contact name and phone"
-                              value={bookingData.emergencyContact}
-                              onChange={(e) => setBookingData({ ...bookingData, emergencyContact: e.target.value })}
-                            />
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label htmlFor="dietaryRestrictions">Dietary Restrictions</Label>
-                            <Input
-                              id="dietaryRestrictions"
-                              placeholder="Any dietary restrictions or allergies"
-                              value={bookingData.dietaryRestrictions}
-                              onChange={(e) => setBookingData({ ...bookingData, dietaryRestrictions: e.target.value })}
-                            />
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label htmlFor="accessibilityNeeds">Accessibility Needs</Label>
-                            <Input
-                              id="accessibilityNeeds"
-                              placeholder="Any mobility or accessibility requirements"
-                              value={bookingData.accessibilityNeeds}
-                              onChange={(e) => setBookingData({ ...bookingData, accessibilityNeeds: e.target.value })}
-                            />
-                          </div>
-
-                          <div className="space-y-2">
-                            <Label htmlFor="bookingNotes">Additional Notes</Label>
-                            <textarea
-                              id="bookingNotes"
-                              className="w-full p-3 border rounded-lg"
-                              rows={3}
-                              placeholder="Any other special requests or information"
-                              value={bookingData.bookingNotes}
-                              onChange={(e) => setBookingData({ ...bookingData, bookingNotes: e.target.value })}
-                            />
-                          </div>
-                        </div>
-
-                        <div className="bg-blue-50 p-4 rounded-lg">
-                          <h4 className="font-semibold text-blue-800 mb-2">Important Notes:</h4>
-                          <ul className="text-sm text-blue-700 space-y-1">
-                            <li>• Booking will be confirmed within 24 hours</li>
-                            <li>• Payment details will be shared after confirmation</li>
-                            <li>• You can modify or cancel your booking before payment</li>
-                            <li>• Travel insurance covers medical emergencies up to $10,000</li>
-                            <li>• Airport transfer available 24/7 with advance notice</li>
-                          </ul>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex justify-between pt-4">
-                      <Button
-                        variant="outline"
-                        onClick={prevBookingStep}
-                        disabled={bookingStep === 1}
-                      >
-                        Previous
-                      </Button>
-                      <Button
-                        variant="outline"
-                        onClick={() => setShowBookingForm(false)}
-                      >
-                        Cancel
-                      </Button>
-                      {bookingStep < 4 ? (
-                        <Button onClick={nextBookingStep}>
-                          Next
-                        </Button>
-                      ) : (
-                        <Button onClick={submitBooking} className="bg-green-600 hover:bg-green-700">
-                          Confirm Booking
-                        </Button>
-                      )}
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
-
               {viewingListing && (userActiveSection === 'listings' || userActiveSection === 'destinations' || userActiveSection === 'home' || userActiveSection === 'agents') && !showComparison && (
                 <PackageDetailView
                   listing={viewingListing}
@@ -7134,262 +6854,44 @@ export default function HomeClient({
               {userActiveSection === 'bookings' && (
                 <div className="min-h-screen bg-gray-50 -mx-6">
                   {/* Hero Banner for Bookings */}
-                  <div className="w-full bg-gradient-to-r from-[#1C1F26] to-[#2B2F3A] py-12 px-6 relative overflow-hidden">
+                  <div className="w-full bg-gradient-to-r from-[#1C1F26] to-[#2B2F3A] py-10 sm:py-12 px-6 relative overflow-hidden">
                     <div className="absolute top-0 right-0 opacity-5 pointer-events-none select-none"><Plane className="w-64 h-64" /></div>
                     <div className="absolute bottom-0 left-20 opacity-5 pointer-events-none select-none"><MapIcon className="w-52 h-52" /></div>
                     <div className="max-w-5xl mx-auto relative z-10">
-                      <div className="inline-block bg-orange-500 text-white text-xs font-bold px-3 py-1 rounded mb-4 tracking-widest uppercase">My Travel History</div>
-                      <h1 className="text-4xl md:text-5xl font-extrabold text-white mb-3 tracking-tight">My Tours & Cancellations</h1>
-                      <p className="text-gray-400 text-lg">Track your bookings, view itineraries, and manage your travel plans.</p>
-                      {userBookings.length > 0 && (
-                        <div className="flex gap-6 mt-6 flex-wrap">
-                          <div className="bg-white/10 backdrop-blur-sm rounded-xl px-5 py-3 border border-white/10">
-                            <div className="text-2xl font-bold text-white">{userBookings.length}</div>
-                            <div className="text-xs text-gray-400 uppercase tracking-wider">Total Bookings</div>
-                          </div>
-                          <div className="bg-white/10 backdrop-blur-sm rounded-xl px-5 py-3 border border-white/10">
-                            <div className="text-2xl font-bold text-green-400">{userBookings.filter((b: any) => b.status === 'confirmed').length}</div>
-                            <div className="text-xs text-gray-400 uppercase tracking-wider">Confirmed</div>
-                          </div>
-                          <div className="bg-white/10 backdrop-blur-sm rounded-xl px-5 py-3 border border-white/10">
-                            <div className="text-2xl font-bold text-yellow-400">{userBookings.filter((b: any) => b.status === 'pending').length}</div>
-                            <div className="text-xs text-gray-400 uppercase tracking-wider">Pending</div>
-                          </div>
-                        </div>
-                      )}
+                      <div className="inline-block bg-orange-500 text-white text-xs font-bold px-3 py-1 rounded mb-4 tracking-widest uppercase">My Trips</div>
+                      <h1 className="text-3xl md:text-5xl font-extrabold text-white mb-3 tracking-tight">My Bookings</h1>
+                      <p className="text-gray-400 text-base md:text-lg">Your booked packages, travel dates and payment receipts, all in one place.</p>
                     </div>
                   </div>
 
-                  <div className="max-w-5xl mx-auto px-4 py-10 space-y-6">
-                    {userBookings.length === 0 ? (
-                      <div className="bg-white rounded-3xl shadow-lg border border-gray-100 overflow-hidden">
-                        <div className="bg-gradient-to-r from-[#2B58C4] to-[#407BFF] h-2 w-full" />
-                        <div className="p-16 text-center">
-                          <div className="w-28 h-28 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-2xl">
-                            <Plane className="h-16 w-16 text-white" />
-                          </div>
-                          <h3 className="text-3xl font-extrabold text-gray-900 mb-3">No Trips Booked Yet</h3>
-                          <p className="text-gray-500 text-lg max-w-md mx-auto mb-8 leading-relaxed">
-                            Your travel adventures will appear here. Explore our amazing packages and book your first unforgettable trip!
-                          </p>
-                          <button
-                            onClick={() => setUserActiveSection('listings')}
-                            className="bg-[#FF9900] hover:bg-[#E68A00] text-white rounded-full px-10 py-4 text-lg font-bold shadow-xl transition-all duration-300 hover:-translate-y-1"
-                          >
-                            <span className="flex items-center justify-center gap-2"><Globe className="h-5 w-5" /> Explore Packages</span>
-                          </button>
-                        </div>
+                  <div className="max-w-5xl mx-auto px-4 py-8">
+                    {!user ? (
+                      <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+                        <p className="text-sm font-bold text-slate-900">Log in to see your bookings</p>
+                        <button
+                          onClick={() => { setAuthModalTab('login'); setShowAuthModal(true); }}
+                          className="mt-4 px-5 py-2.5 rounded-md text-sm font-semibold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-md shadow-amber-500/25 border border-amber-400/50 cursor-pointer"
+                        >
+                          Log in
+                        </button>
                       </div>
                     ) : (
-                      <div className="space-y-5">
-                        {userBookings.map((booking) => {
-                          const isConfirmed = booking.status === 'confirmed';
-                          const isPending = booking.status === 'pending';
-                          const isCancelled = booking.status === 'cancelled';
-                          const isIntl = booking.packageType === 'international';
-                          const currency = isIntl ? '$' : '₹';
-                          const totalAmt = typeof booking.totalAmount === 'number'
-                            ? booking.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                            : parseFloat(booking.totalAmount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-                          return (
-                            <div key={booking.id} className={`rounded-2xl overflow-hidden shadow-lg hover:shadow-2xl transition-all duration-300 border ${isConfirmed ? 'border-green-200' : isPending ? 'border-amber-200' : 'border-red-200'
-                              }`}>
-
-                              {/* ── TICKET HEADER ── */}
-                              <div className={`relative px-6 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${isConfirmed
-                                  ? 'bg-gradient-to-r from-[#0F4C35] to-[#1a6647]'
-                                  : isPending
-                                    ? 'bg-gradient-to-r from-[#7B4F00] to-[#A86800]'
-                                    : 'bg-gradient-to-r from-[#6B1616] to-[#8B2020]'
-                                }`}>
-                                {/* Decorative circles (ticket punch) */}
-                                <div className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-1/2 w-6 h-6 bg-gray-100 rounded-full hidden sm:block z-10" />
-                                <div className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 w-6 h-6 bg-gray-100 rounded-full hidden sm:block z-10" />
-
-                                <div className="flex items-center gap-4">
-                                  <div className="w-14 h-14 rounded-xl bg-white/15 flex items-center justify-center text-3xl shadow-inner shrink-0">
-                                    {isIntl ? <Globe className="h-7 w-7 text-white" /> : <Mountain className="h-7 w-7 text-white" />}
-                                  </div>
-                                  <div>
-                                    <p className="text-white/60 text-xs font-semibold uppercase tracking-widest mb-0.5">{isIntl ? 'International Tour' : 'Domestic Tour'}</p>
-                                    <h3 className="text-white font-extrabold text-xl leading-tight">{booking.listingTitle || 'Travel Package'}</h3>
-                                    <p className="text-white/70 text-sm mt-0.5">by <span className="font-semibold text-white/90">{booking.agencyName}</span></p>
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-col items-start sm:items-end gap-2 shrink-0">
-                                  <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-widest border ${isConfirmed ? 'bg-green-400/20 text-green-200 border-green-400/40' :
-                                      isPending ? 'bg-amber-400/20 text-amber-200 border-amber-400/40' :
-                                        'bg-red-400/20 text-red-200 border-red-400/40'
-                                    }`}>
-                                    <span className={`w-1.5 h-1.5 rounded-full ${isConfirmed ? 'bg-green-400' : isPending ? 'bg-amber-400' : 'bg-red-400'} animate-pulse`} />
-                                    {isConfirmed ? 'Confirmed' : isPending ? 'Pending Review' : 'Cancelled'}
-                                  </span>
-                                  <span className="text-white/50 text-xs font-mono bg-white/10 px-2 py-0.5 rounded">
-                                    #{booking.bookingReference}
-                                  </span>
-                                </div>
-                              </div>
-
-                              {/* ── TICKET BODY ── */}
-                              <div className="bg-white">
-                                {/* Dashed divider - ticket tear line */}
-                                <div className="flex items-center px-4">
-                                  <div className="w-5 h-5 rounded-full bg-gray-100 -ml-7 shrink-0 hidden sm:block border border-gray-200" />
-                                  <div className="flex-1 border-t-2 border-dashed border-gray-200 mx-2" />
-                                  <div className="w-5 h-5 rounded-full bg-gray-100 -mr-7 shrink-0 hidden sm:block border border-gray-200" />
-                                </div>
-
-                                {/* Key Details Row */}
-                                <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-gray-100 border-b border-gray-100">
-                                  {[
-                                    { label: 'DEPARTURE DATE', value: booking.travelDate || 'TBD', icon: <Calendar className="h-3.5 w-3.5" /> },
-                                    { label: 'PASSENGERS', value: `${booking.travelers} ${booking.travelers === 1 ? 'Person' : 'People'}`, icon: <User className="h-3.5 w-3.5" /> },
-                                    { label: 'TOTAL FARE', value: `${currency}${totalAmt}`, icon: <CreditCard className="h-3.5 w-3.5" />, green: true },
-                                    { label: 'BOOKED ON', value: booking.createdAtFormatted || '—', icon: <Calendar className="h-3.5 w-3.5" /> },
-                                  ].map((item, i) => (
-                                    <div key={i} className="px-5 py-4">
-                                      <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest mb-1 flex items-center gap-1">
-                                        <span>{item.icon}</span> {item.label}
-                                      </p>
-                                      <p className={`font-bold text-sm ${item.green ? 'text-emerald-600' : 'text-gray-900'}`}>{item.value}</p>
-                                    </div>
-                                  ))}
-                                </div>
-
-                                {/* Passenger + Requests Row */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-0 divide-y sm:divide-y-0 sm:divide-x divide-gray-100 border-b border-gray-100">
-                                  {/* Passenger Info */}
-                                  <div className="px-6 py-5">
-                                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-1">
-                                      <User className="h-3.5 w-3.5" /> Passenger Info
-                                    </p>
-                                    <div className="space-y-2.5">
-                                      {[
-                                        { label: 'Full Name', value: booking.userName },
-                                        { label: 'Email', value: booking.userEmail },
-                                        { label: 'Mobile', value: booking.userPhone },
-                                      ].map((row, i) => (
-                                        <div key={i} className="flex justify-between items-center text-sm">
-                                          <span className="text-gray-400 font-medium w-20 shrink-0">{row.label}</span>
-                                          <span className="text-gray-800 font-semibold text-right truncate ml-2">{row.value || '—'}</span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </div>
-
-                                  {/* Status + Preferences */}
-                                  <div className="px-6 py-5">
-                                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-1.5">
-                                      <ClipboardList className="h-3.5 w-3.5" /> {isConfirmed ? 'Booking Status' : isPending ? 'Status Update' : 'Cancellation'}
-                                    </p>
-                                    {isConfirmed && (
-                                      <div className="flex items-start gap-3">
-                                        <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center shrink-0 mt-0.5">
-                                          <CheckCircle2 className="h-5 w-5 text-green-600" />
-                                        </div>
-                                        <div>
-                                          <p className="text-green-700 font-bold text-sm">Booking Confirmed</p>
-                                          <p className="text-gray-500 text-xs mt-0.5">Your spot is reserved. Check journey details below.</p>
-                                        </div>
-                                      </div>
-                                    )}
-                                    {isPending && (
-                                      <div className="flex items-start gap-3">
-                                        <div className="w-8 h-8 bg-amber-100 rounded-full flex items-center justify-center shrink-0 mt-0.5">
-                                          <Clock className="h-5 w-5 text-amber-600" />
-                                        </div>
-                                        <div>
-                                          <p className="text-amber-700 font-bold text-sm">Under Review by {booking.agencyName}</p>
-                                          <p className="text-gray-500 text-xs mt-0.5">You'll be notified once confirmed.</p>
-                                        </div>
-                                      </div>
-                                    )}
-                                    {isCancelled && (
-                                      <div className="flex items-start gap-3">
-                                        <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center shrink-0 mt-0.5">
-                                          <XCircle className="h-5 w-5 text-red-600" />
-                                        </div>
-                                        <div>
-                                          <p className="text-red-700 font-bold text-sm">Booking Cancelled</p>
-                                          <p className="text-gray-500 text-xs mt-0.5">Contact {booking.agencyName} for refund info.</p>
-                                        </div>
-                                      </div>
-                                    )}
-                                    {booking.preferences && booking.preferences.length > 0 && (
-                                      <div className="flex flex-wrap gap-1.5 mt-3">
-                                        {booking.preferences.map((pref: string, idx: number) => (
-                                          <span key={idx} className="bg-gray-100 text-gray-600 px-2.5 py-1 rounded-full text-xs font-medium border border-gray-200">
-                                            {pref}
-                                          </span>
-                                        ))}
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-
-                                {/* Journey Preview for Confirmed */}
-                                {isConfirmed && booking.journeyDetails && (
-                                  <div className="border-b border-gray-100 bg-slate-50 px-6 py-4">
-                                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-3 flex items-center gap-1">
-                                      <MapIcon className="h-3.5 w-3.5" /> Journey Preview
-                                    </p>
-                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                      {booking.journeyDetails.flight && (
-                                        <div className="bg-white rounded-lg p-3 border border-gray-200 shadow-sm">
-                                          <p className="text-[10px] text-blue-500 font-bold uppercase tracking-wider mb-1 flex items-center gap-1"><Plane className="h-3 w-3" /> Flight</p>
-                                          <p className="text-sm text-gray-700 font-medium">{booking.journeyDetails.flight}</p>
-                                        </div>
-                                      )}
-                                      {booking.journeyDetails.hotel && (
-                                        <div className="bg-white rounded-lg p-3 border border-gray-200 shadow-sm">
-                                          <p className="text-[10px] text-emerald-500 font-bold uppercase tracking-wider mb-1 flex items-center gap-1"><Building className="h-3 w-3" /> Hotel</p>
-                                          <p className="text-sm text-gray-700 font-medium">{booking.journeyDetails.hotel}</p>
-                                        </div>
-                                      )}
-                                      {booking.journeyDetails.itinerary && (
-                                        <div className="bg-white rounded-lg p-3 border border-gray-200 shadow-sm">
-                                          <p className="text-[10px] text-purple-500 font-bold uppercase tracking-wider mb-1 flex items-center gap-1"><ClipboardList className="h-3 w-3" /> Itinerary</p>
-                                          <p className="text-sm text-gray-700 font-medium line-clamp-2">{booking.journeyDetails.itinerary}</p>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                )}
-
-                                {/* ── ACTION BAR ── */}
-                                <div className="px-6 py-4 bg-gray-50 flex flex-col sm:flex-row justify-between items-center gap-3">
-                                  <p className="text-xs text-gray-400 font-mono">
-                                    Booking Ref: <span className="text-gray-600 font-bold">{booking.bookingReference}</span>
-                                  </p>
-                                  <div className="flex gap-2 w-full sm:w-auto">
-                                    {(isConfirmed || isPending) && (
-                                      <button
-                                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 bg-[#1C1F26] hover:bg-black text-white rounded-xl px-5 py-2.5 font-bold text-sm shadow-md transition-all hover:-translate-y-0.5"
-                                        onClick={() => {
-                                          setSelectedJourneyBooking(booking);
-                                          setShowJourneyModal(true);
-                                        }}
-                                      >
-                                        <ClipboardList className="h-4 w-4" /> View Details
-                                      </button>
-                                    )}
-                                    {isConfirmed && (
-                                      <button
-                                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 border border-gray-300 bg-white hover:bg-gray-100 text-gray-705 rounded-xl px-5 py-2.5 font-semibold text-sm transition-all"
-                                        onClick={() => window.print()}
-                                      >
-                                        <Info className="h-4 w-4" /> Print
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <BookingsPanel
+                        bookings={userBookings}
+                        viewer="user"
+                        onChat={(b) => handleInitiateChat({ id: b.listingId, title: b.listingTitle, agencyId: b.agencyId, agencyName: b.agencyName })}
+                        onStatusChange={async (b, status) => { await updateBookingStatus(b.id, status, 'Cancelled by traveler'); }}
+                        emptyTitle="No trips booked yet"
+                        emptyText="Find a package you love and tap Book Now. Your confirmed trips will show up here."
+                        emptyAction={
+                          <button
+                            onClick={() => setUserActiveSection('listings')}
+                            className="px-5 py-2.5 rounded-md text-sm font-semibold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-md shadow-amber-500/25 border border-amber-400/50 cursor-pointer inline-flex items-center gap-2"
+                          >
+                            <Globe className="h-4 w-4" /> Explore Packages
+                          </button>
+                        }
+                      />
                     )}
                   </div>
                 </div>
@@ -8756,12 +8258,31 @@ export default function HomeClient({
             onGoogleSignIn={signInWithGoogle}
             googleUser={user}
           />
+
+          {/* Package booking + Razorpay payment */}
+          <BookingModal
+            isOpen={showBookingForm}
+            listing={bookingListing}
+            userData={userData}
+            onClose={closeBookingModal}
+            onViewBookings={() => {
+              closeBookingModal();
+              setViewingListing(null);
+              setUserActiveSection('bookings');
+              if (typeof window !== 'undefined') {
+                window.history.pushState({ section: 'bookings' }, '', '/?section=bookings');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
+            }}
+          />
         </div>
       );
     }
 
   if (user && userData && (userData.role === 'agency' || (userData.role === 'admin' && routeMode === 'agency'))) {
     const totalAgencyUnreadCount = agencyConversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
+    const agencyTodayIso = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    const agencyUpcomingBookingCount = agencyBookings.filter((b: any) => b.status === 'confirmed' && (b.startDate || '') >= agencyTodayIso).length;
 
     return (
         <div className="flex h-screen bg-gray-50 overflow-hidden font-sans relative">
@@ -8829,6 +8350,29 @@ export default function HomeClient({
                   >
                     <ClipboardList className={`h-4 w-4 ${agencyActiveSection === 'listings' ? 'text-white' : 'text-slate-500'}`} />
                     <span>Listings</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setAgencyActiveSection('bookings');
+                      setAgencyMobileMenuOpen(false);
+                    }}
+                    className={`w-full text-left px-3.5 py-2.5 rounded-md text-sm font-semibold transition-all duration-200 flex items-center justify-between cursor-pointer ${
+                      agencyActiveSection === 'bookings'
+                        ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md shadow-amber-500/25 border border-amber-400/50'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                    style={{ borderRadius: '6px' }}
+                  >
+                    <div className="flex items-center gap-3">
+                      <CalendarCheck className={`h-4 w-4 ${agencyActiveSection === 'bookings' ? 'text-white' : 'text-slate-500'}`} />
+                      <span>Bookings</span>
+                    </div>
+                    {agencyUpcomingBookingCount > 0 && (
+                      <span className="bg-orange-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
+                        {agencyUpcomingBookingCount}
+                      </span>
+                    )}
                   </button>
 
                   <button
@@ -9006,6 +8550,26 @@ export default function HomeClient({
                   </button>
 
                   <button
+                    onClick={() => setAgencyActiveSection('bookings')}
+                    className={`w-full text-left px-3.5 py-2.5 rounded-md text-sm font-semibold transition-all duration-200 flex items-center justify-between cursor-pointer ${
+                      agencyActiveSection === 'bookings'
+                        ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-md shadow-amber-500/25 border border-amber-400/50 scale-[1.01]'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent hover:border-slate-200/50'
+                    }`}
+                    style={{ borderRadius: '6px' }}
+                  >
+                    <div className="flex items-center gap-3">
+                      <CalendarCheck className={`h-4 w-4 ${agencyActiveSection === 'bookings' ? 'text-white' : 'text-slate-500'}`} />
+                      <span>Bookings</span>
+                    </div>
+                    {agencyUpcomingBookingCount > 0 && (
+                      <span className="bg-orange-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
+                        {agencyUpcomingBookingCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
                     onClick={() => setAgencyActiveSection('chat')}
                     className={`w-full text-left px-3.5 py-2.5 rounded-md text-sm font-semibold transition-all duration-200 flex items-center justify-between cursor-pointer ${
                       agencyActiveSection === 'chat'
@@ -9143,7 +8707,7 @@ export default function HomeClient({
                 <h1 className="text-sm sm:text-lg md:text-xl font-bold text-gray-900 truncate">
                   {agencyActiveSection === 'overview' && 'Agency Overview'}
                   {agencyActiveSection === 'listings' && 'Travel Listings'}
-                  {agencyActiveSection === 'bookings' && 'Booking Management'}
+                  {agencyActiveSection === 'bookings' && 'Bookings'}
                   {agencyActiveSection === 'chat' && 'Customer Chat'}
                   {agencyActiveSection === 'credits' && 'Plan & Credits'}
                   {agencyActiveSection === 'transactions' && 'Payment History'}
@@ -9526,162 +9090,17 @@ export default function HomeClient({
                   )}
 
                   {agencyActiveSection === 'bookings' && (
-                    <div className="space-y-6 w-full">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6">
-                        <Card className="bg-white border border-slate-200/80 shadow-xs rounded-md overflow-hidden" style={{ borderRadius: '6px' }}>
-                          <CardContent className="p-4 sm:p-6">
-                            <div className="flex items-center">
-                              <div className="p-2 bg-amber-50 border border-amber-200/60 rounded-md" style={{ borderRadius: '6px' }}>
-                                <Calendar className="h-6 w-6 text-amber-600" />
-                              </div>
-                              <div className="ml-4">
-                                <p className="text-sm font-medium text-gray-600">Total Bookings</p>
-                                <p className="text-2xl font-bold text-gray-900">{agencyBookings.length}</p>
-                              </div>
-                            </div>
-                          </CardContent>
-                        </Card>
-
-                        <Card className="bg-white border border-slate-200/80 shadow-xs rounded-md overflow-hidden" style={{ borderRadius: '6px' }}>
-                          <CardContent className="p-4 sm:p-6">
-                            <div className="flex items-center">
-                              <div className="p-2 bg-amber-50 border border-amber-200/60 rounded-md" style={{ borderRadius: '6px' }}>
-                                <Clock className="h-6 w-6 text-amber-600" />
-                              </div>
-                              <div className="ml-4">
-                                <p className="text-sm font-medium text-gray-600">Pending</p>
-                                <p className="text-2xl font-bold text-gray-900">{agencyBookings.filter(b => b.status === 'pending').length}</p>
-                              </div>
-                            </div>
-                          </CardContent>
-                        </Card>
-
-                        <Card className="bg-white border border-slate-200/80 shadow-xs rounded-md overflow-hidden" style={{ borderRadius: '6px' }}>
-                          <CardContent className="p-4 sm:p-6">
-                            <div className="flex items-center">
-                              <div className="p-2 bg-emerald-50 border border-emerald-200/60 rounded-md" style={{ borderRadius: '6px' }}>
-                                <CheckCircle className="h-6 w-6 text-emerald-600" />
-                              </div>
-                              <div className="ml-4">
-                                <p className="text-sm font-medium text-gray-600">Confirmed</p>
-                                <p className="text-2xl font-bold text-gray-900">{agencyBookings.filter(b => b.status === 'confirmed').length}</p>
-                              </div>
-                            </div>
-                          </CardContent>
-                        </Card>
-                      </div>
-
-                      <Card className="bg-white border border-slate-200/80 shadow-xs rounded-md overflow-hidden w-full" style={{ borderRadius: '8px' }}>
-                        <CardHeader className="border-b border-slate-100 bg-slate-50/50 p-4 sm:p-6">
-                          <CardTitle className="flex items-center text-lg sm:text-xl font-bold text-gray-900">
-                            <Calendar className="mr-2 h-5 w-5 sm:h-6 sm:w-6 text-amber-600" />
-                            Recent Bookings
-                          </CardTitle>
-                          <CardDescription className="text-xs text-gray-500 mt-1">
-                            Manage customer bookings and inquiries
-                          </CardDescription>
-                        </CardHeader>
-                        <CardContent className="p-4 sm:p-6">
-                          {agencyBookings.length === 0 ? (
-                            <div className="text-center py-12">
-                              <div className="w-16 h-16 bg-amber-50 border border-amber-200/60 rounded-md flex items-center justify-center mx-auto mb-4" style={{ borderRadius: '6px' }}>
-                                <Calendar className="h-8 w-8 text-amber-600" />
-                              </div>
-                              <h3 className="text-lg font-bold text-gray-900 mb-2">No Bookings Yet</h3>
-                              <p className="text-gray-500 text-xs mb-4 max-w-sm mx-auto leading-relaxed">
-                                When customers book your travel packages, they will appear here for you to manage.
-                              </p>
-                              <p className="text-xs text-gray-400">
-                                You can confirm bookings, communicate with customers, and track payments.
-                              </p>
-                            </div>
-                          ) : (
-                            <div className="space-y-4">
-                              {agencyBookings.map((booking) => (
-                                <div key={booking.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 p-3.5 sm:p-4 bg-white border border-slate-200/80 hover:border-amber-300 hover:shadow-xs transition-all duration-200 rounded-md" style={{ borderRadius: '6px' }}>
-                                  <div className="flex items-start sm:items-center space-x-3 sm:space-x-4 min-w-0">
-                                    <div className="w-10 h-10 sm:w-12 sm:h-12 bg-amber-50 border border-amber-200/60 rounded-md flex items-center justify-center shrink-0 mt-0.5 sm:mt-0" style={{ borderRadius: '6px' }}>
-                                      <User className="h-5 w-5 sm:h-6 sm:w-6 text-amber-600" />
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex flex-wrap items-center gap-2 mb-0.5">
-                                        <h3 className="font-bold text-gray-900 text-sm">{booking.userName}</h3>
-                                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border sm:hidden ${booking.status === 'confirmed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                                            booking.status === 'pending' ? 'bg-amber-50 text-amber-700 border-amber-200' :
-                                              'bg-red-50 text-red-700 border-red-200'
-                                          }`} style={{ borderRadius: '4px' }}>
-                                          {booking.status.charAt(0).toUpperCase() + booking.status.slice(1)}
-                                        </span>
-                                      </div>
-                                      <p className="text-xs text-slate-700 font-medium">
-                                        {booking.listingTitle} • {booking.travelers} traveler{booking.travelers > 1 ? 's' : ''} • ${booking.totalAmount}
-                                      </p>
-                                      <p className="text-xs text-gray-500">
-                                        Travel Date: {booking.travelDate || 'Not specified'} • Ref: {booking.bookingReference}
-                                      </p>
-                                      <p className="text-xs text-gray-500 truncate">
-                                        {booking.userEmail} • {(userData?.role === 'agency' && (userData?.plan === 'free' || !userData?.plan)) && booking.userPhone ? (
-                                          <span 
-                                            className="select-none inline-block bg-gray-200/50 rounded px-1"
-                                            style={{ filter: 'blur(4px)' }}
-                                            title="Upgrade plan to view phone number"
-                                          >
-                                            [Phone Blurred]
-                                          </span>
-                                        ) : (
-                                          booking.userPhone || 'No phone'
-                                        )}
-                                      </p>
-                                    </div>
-                                  </div>
-                                  <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 shrink-0">
-                                    <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold border ${booking.status === 'confirmed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                                        booking.status === 'pending' ? 'bg-amber-50 text-amber-700 border-amber-200' :
-                                          'bg-red-50 text-red-700 border-red-200'
-                                      }`} style={{ borderRadius: '4px' }}>
-                                      {booking.status.charAt(0).toUpperCase() + booking.status.slice(1)}
-                                    </span>
-                                    <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                                      <button
-                                        onClick={() => {
-                                          alert(`Booking Details:\n\n${booking.specialRequests || 'No special requests'}\n\nPreferences: ${booking.preferences.join(', ') || 'None'}`);
-                                        }}
-                                        className="flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-semibold bg-white/90 border border-slate-200/80 text-slate-700 hover:bg-white hover:text-slate-900 hover:border-slate-300 hover:shadow-xs transition-all duration-200 cursor-pointer text-center"
-                                        style={{ borderRadius: '6px' }}
-                                      >
-                                        Details
-                                      </button>
-                                      {booking.status === 'pending' && (
-                                        <button
-                                          onClick={async () => {
-                                            try {
-                                              const dbInstance = getDbInstance();
-                                              if (!dbInstance) return;
-                                              await updateDoc(doc(dbInstance, 'bookings', booking.id), { status: 'confirmed' });
-                                              const updatedBookings = agencyBookings.map(b =>
-                                                b.id === booking.id ? { ...b, status: 'confirmed' } : b
-                                              );
-                                              setAgencyBookings(updatedBookings);
-                                              alert('Booking confirmed successfully!');
-                                            } catch (error) {
-                                              console.error('Error confirming booking:', error);
-                                              alert('Failed to confirm booking. Please try again.');
-                                            }
-                                          }}
-                                          className="flex-1 sm:flex-none px-3 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white shadow-md shadow-amber-500/25 border border-amber-400/50 transition-all duration-200 cursor-pointer text-center"
-                                          style={{ borderRadius: '6px' }}
-                                        >
-                                          Confirm
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </CardContent>
-                      </Card>
+                    <div className="w-full">
+                      <p className="text-xs text-slate-500 mb-4">
+                        Travelers who booked and paid for your packages. Contact them to plan the trip, then mark it completed once the trip is over.
+                      </p>
+                      <BookingsPanel
+                        bookings={agencyBookings}
+                        viewer="agency"
+                        onStatusChange={async (b, status) => { await updateBookingStatus(b.id, status); }}
+                        emptyTitle="No bookings yet"
+                        emptyText="When a traveler books one of your packages and pays online, the booking shows up here instantly, and we email you too."
+                      />
                     </div>
                   )}
                   {agencyActiveSection === 'chat' && (
@@ -10972,6 +10391,25 @@ export default function HomeClient({
             >
               <ClipboardList className="h-4 w-4 mb-0.5" />
               <span className="text-[10px] leading-tight">Listings</span>
+            </button>
+
+            <button
+              onClick={() => setAgencyActiveSection('bookings')}
+              className={`flex flex-col items-center justify-center py-1 px-2.5 rounded-lg transition-colors relative cursor-pointer ${
+                agencyActiveSection === 'bookings'
+                  ? 'text-slate-900 font-bold'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <div className="relative">
+                <CalendarCheck className="h-4 w-4 mb-0.5" />
+                {agencyUpcomingBookingCount > 0 && (
+                  <span className="absolute -top-1 -right-2.5 bg-orange-500 text-white text-[8px] font-bold px-1 py-0.2 rounded-full min-w-[14px] text-center">
+                    {agencyUpcomingBookingCount}
+                  </span>
+                )}
+              </div>
+              <span className="text-[10px] leading-tight">Bookings</span>
             </button>
 
             <button

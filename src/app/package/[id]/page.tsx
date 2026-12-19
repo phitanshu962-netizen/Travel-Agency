@@ -6,12 +6,12 @@ import { parseFirestoreDocument } from '@/lib/firestoreParser';
 const PROJECT_ID = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'travel-agent-management-29c27';
 
 export const dynamicParams = true;
-export const revalidate = 60;
+export const revalidate = 300;
 
 export async function generateStaticParams() {
   try {
-    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/listings?pageSize=1000`;
-    const res = await fetch(url);
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/listings?pageSize=1000&mask.fieldPaths=approved`;
+    const res = await fetch(url, { next: { revalidate: 3600 } });
     if (!res.ok) return [{ id: 'default' }];
     const data = await res.json();
     if (!data.documents || !Array.isArray(data.documents) || data.documents.length === 0) {
@@ -30,7 +30,7 @@ export async function generateStaticParams() {
 async function getListing(id: string) {
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/listings/${id}`;
-    const res = await fetch(url, { next: { revalidate: 60 } });
+    const res = await fetch(url, { next: { revalidate: 300 } });
     if (!res.ok) return null;
     const data = await res.json();
     const listing = parseFirestoreDocument(data);

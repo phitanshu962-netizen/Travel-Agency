@@ -872,7 +872,7 @@ export default function UserProfile({
                               style={{ borderRadius: '6px' }}
                             >
                               <MessageSquare className="h-4 w-4" />
-                              <span>Chat with Agent</span>
+                              <span>Inquire</span>
                             </button>
                           </div>
                         </div>

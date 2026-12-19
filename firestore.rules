@@ -110,9 +110,9 @@ service cloud.firestore {
       allow read: if isAdmin() ||
                      (isAgency() && resource.data.agencyId == request.auth.uid) ||
                      (isAuthenticated() && resource.data.userId == request.auth.uid);
-      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.userId;
-      allow write: if isAdmin() ||
-                      (isAgency() && resource.data.agencyId == request.auth.uid);
+      // Bookings carry payment state, so they are written only by the server
+      // (Admin SDK in /api/bookings/*), which bypasses these rules.
+      allow write: if false;
     }
 
     // Support tickets - users can create and read their own tickets, admins can read/write all

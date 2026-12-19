@@ -4,14 +4,32 @@ Dockerfile
 .dockerignore
 .git
 .gitignore
+.firebase
+.vscode
+.next
+.vercel
+out
+dist
+coverage
+.nyc_output
 README.md
+WISHLIST_IMPROVEMENTS.md
+r2-migration-plan.md
+sitemap-missing-report.md
+sitemap*.xml
+blogs.json
+listings.json
+travel_listings_template.csv
+gcloud-installer.exe
+Homepage image.png
+*.js
+*.tsbuildinfo
 .env.local
 .env.development.local
 .env.test.local
 .env.production.local
-.nyc_output
-coverage
-# .next
-
-.vercel
+functions
+scripts
+dataconnect
+workers
 *.log

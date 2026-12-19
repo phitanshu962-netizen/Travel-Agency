@@ -14,6 +14,9 @@ async function fetchAllListings(baseUrl: string): Promise<MetadataRoute.Sitemap>
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`;
     const query = {
       structuredQuery: {
+        select: {
+          fields: [{ fieldPath: 'approved' }],
+        },
         from: [{ collectionId: 'listings' }],
         where: {
           fieldFilter: { field: { fieldPath: 'approved' }, op: 'EQUAL', value: { booleanValue: true } }
@@ -78,11 +81,18 @@ async function fetchAllBlogs(baseUrl: string): Promise<MetadataRoute.Sitemap> {
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`;
     const query = {
       structuredQuery: {
+        select: {
+          fields: [
+            { fieldPath: 'slug' },
+            { fieldPath: 'publishedAt' },
+            { fieldPath: 'updatedAt' },
+          ],
+        },
         from: [{ collectionId: 'blogs' }],
         where: {
           fieldFilter: { field: { fieldPath: 'published' }, op: 'EQUAL', value: { booleanValue: true } }
         },
-        limit: 10000
+        limit: 5000
       }
     };
     const res = await fetch(url, {
@@ -167,6 +177,9 @@ async function fetchActiveDestinationAgentUrls(baseUrl: string): Promise<Metadat
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`;
     const query = {
       structuredQuery: {
+        select: {
+          fields: [{ fieldPath: 'stateName' }, { fieldPath: 'countryName' }],
+        },
         from: [{ collectionId: 'listings' }],
         where: {
           fieldFilter: { field: { fieldPath: 'approved' }, op: 'EQUAL', value: { booleanValue: true } }

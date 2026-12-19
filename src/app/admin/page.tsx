@@ -1,6 +1,7 @@
 import { Metadata } from 'next';
+import { Suspense } from 'react';
 import HomeClient from '../HomeClient';
-import { parseFirestoreDocument } from '@/lib/firestoreParser';
+import PageLoader from '@/components/PageLoader';
 
 export const metadata: Metadata = {
   title: 'Admin Portal | TripDM',
@@ -10,105 +11,13 @@ export const metadata: Metadata = {
   },
 };
 
-const PROJECT_ID = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'travel-agent-management-29c27';
-
-export const revalidate = 60;
-
-async function getApprovedListings() {
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`;
-    
-    const query = {
-      structuredQuery: {
-        from: [{ collectionId: "listings" }],
-        where: {
-          fieldFilter: {
-            field: { fieldPath: "approved" },
-            op: "EQUAL",
-            value: { booleanValue: true }
-          }
-        },
-        limit: 1000
-      }
-    };
-
-    const usersQuery = {
-      structuredQuery: {
-        from: [{ collectionId: "users" }],
-        limit: 1000
-      }
-    };
-
-    const [listingsRes, usersRes] = await Promise.all([
-      fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(query),
-        next: { revalidate: 30 }
-      }),
-      fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(usersQuery),
-        next: { revalidate: 60 }
-      }).catch(() => null)
-    ]);
-
-    if (!listingsRes.ok) {
-      console.error("Error fetching listings from REST API:", await listingsRes.text());
-      return [];
-    }
-
-    const data = await listingsRes.json();
-    
-    // Build agency map
-    const agencyMap: Record<string, any> = {};
-    if (usersRes && usersRes.ok) {
-      try {
-        const usersData = await usersRes.json();
-        if (Array.isArray(usersData)) {
-          usersData.forEach((item: any) => {
-            if (item.document) {
-              const u = parseFirestoreDocument(item.document);
-              if (u && u.id) {
-                agencyMap[u.id] = u;
-              }
-            }
-          });
-        }
-      } catch (err) {
-        console.warn("Error parsing users for SSR listings:", err);
-      }
-    }
-
-    const listings = data
-      .filter((item: any) => item.document)
-      .map((item: any) => {
-        const parsed = parseFirestoreDocument(item.document);
-        const agencyId = parsed.agencyId || parsed.userId;
-        const ag = agencyId ? agencyMap[agencyId] : null;
-        return {
-          ...parsed,
-          agencyName: parsed.agencyName || ag?.companyName || ag?.name || ag?.displayName || 'Travel Agency',
-          agencyLogo: parsed.agencyLogo || parsed.logoUrl || ag?.logoUrl || ag?.agencyLogo || ag?.avatarUrl || null,
-          agencyData: parsed.agencyData || ag || null,
-        };
-      });
-      
-    return listings;
-  } catch (error) {
-    console.error("Exception fetching listings:", error);
-    return [];
-  }
-}
-
-export default async function AdminPage() {
-  const initialListings = await getApprovedListings();
-
+export default function AdminPage() {
   return (
-    <HomeClient
-      initialListings={initialListings}
-      routeMode="admin"
-    />
+    <Suspense fallback={<PageLoader text="Loading admin portal..." />}>
+      <HomeClient
+        initialListings={[]}
+        routeMode="admin"
+      />
+    </Suspense>
   );
 }

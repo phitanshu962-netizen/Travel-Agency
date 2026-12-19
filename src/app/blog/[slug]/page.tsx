@@ -9,22 +9,38 @@ import { getBlogCoverImage, getDestinationHeaderBg } from '@/lib/blogImages';
 
 const PROJECT_ID = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'travel-agent-management-29c27';
 
+export const dynamicParams = true;
 export const revalidate = 3600;
-export const dynamic = 'auto';
 
 export async function generateStaticParams() {
   try {
-    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/blogs?pageSize=10000`;
-    const res = await fetch(url, { next: { revalidate: 3600 } });
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`;
+    const query = {
+      structuredQuery: {
+        select: {
+          fields: [{ fieldPath: 'slug' }],
+        },
+        from: [{ collectionId: 'blogs' }],
+        where: {
+          fieldFilter: { field: { fieldPath: 'published' }, op: 'EQUAL', value: { booleanValue: true } },
+        },
+        limit: 2000,
+      },
+    };
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(query),
+      next: { revalidate: 3600 },
+    });
     if (!res.ok) return [{ slug: 'default' }];
     const data = await res.json();
-    if (!data.documents || !Array.isArray(data.documents) || data.documents.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       return [{ slug: 'default' }];
     }
-    const paths = data.documents
-      .map((doc: any) => {
-        const fields = doc.fields || {};
-        const slug = fields.slug?.stringValue;
+    const paths = data
+      .map((item: any) => {
+        const slug = item?.document?.fields?.slug?.stringValue;
         return slug ? { slug } : null;
       })
       .filter(Boolean);
@@ -128,33 +144,55 @@ async function getBlogBySlug(slug: string): Promise<Blog | null> {
       }
     }
 
-    // 3. Fallback: Search across published blogs by slug prefix, title or partial match
-    const allBlogsUrl = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/blogs?pageSize=1000`;
-    const allRes = await fetch(allBlogsUrl, { cache: 'no-store' });
+    // 3. Fallback: Search published blog metadata (projected without full HTML content) to avoid uncached multi-MB reads
+    const fallbackQuery = {
+      structuredQuery: {
+        select: {
+          fields: [{ fieldPath: 'slug' }, { fieldPath: 'title' }],
+        },
+        from: [{ collectionId: 'blogs' }],
+        where: {
+          fieldFilter: { field: { fieldPath: 'published' }, op: 'EQUAL', value: { booleanValue: true } },
+        },
+        limit: 2000,
+      },
+    };
+    const allRes = await fetch(queryUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(fallbackQuery),
+      next: { revalidate: 3600 },
+    });
     if (allRes.ok) {
       const allData = await allRes.json();
-      if (allData.documents && Array.isArray(allData.documents)) {
-        for (const doc of allData.documents) {
-          const parsed = parseBlogDoc(doc);
-          if (!parsed.published) continue;
+      if (Array.isArray(allData)) {
+        for (const item of allData) {
+          const doc = item?.document;
+          if (!doc) continue;
+          const docId = doc.name ? doc.name.split('/').pop() || '' : '';
+          const docSlug = doc.fields?.slug?.stringValue || docId;
+          const docTitle = doc.fields?.title?.stringValue || '';
+          const titleSlug = slugify(docTitle);
 
-          const titleSlug = slugify(parsed.title);
           const isMatch = slugCandidates.some(cand => {
             if (!cand || cand.length < 3) return false;
             return (
-              parsed.slug === cand ||
-              parsed.id === cand ||
-              parsed.slug.startsWith(cand) ||
-              cand.startsWith(parsed.slug) ||
-              titleSlug.includes(cand) ||
-              cand.includes(titleSlug) ||
-              parsed.title.toLowerCase().includes(decoded.toLowerCase()) ||
-              decoded.toLowerCase().includes(parsed.title.toLowerCase())
+              docSlug === cand ||
+              docId === cand ||
+              docSlug.startsWith(cand) ||
+              cand.startsWith(docSlug) ||
+              (titleSlug && (titleSlug.includes(cand) || cand.includes(titleSlug))) ||
+              (docTitle && (docTitle.toLowerCase().includes(decoded.toLowerCase()) || decoded.toLowerCase().includes(docTitle.toLowerCase())))
             );
           });
 
-          if (isMatch) {
-            return parsed;
+          if (isMatch && docId) {
+            const matchedUrl = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/blogs/${encodeURIComponent(docId)}`;
+            const matchedRes = await fetch(matchedUrl, { next: { revalidate: 3600 } });
+            if (matchedRes.ok) {
+              const matchedDoc = await matchedRes.json();
+              if (matchedDoc && matchedDoc.fields) return parseBlogDoc(matchedDoc);
+            }
           }
         }
       }
@@ -171,11 +209,29 @@ async function getRecommendedBlogs(currentBlog: Blog): Promise<Blog[]> {
     const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents:runQuery`;
     const query = {
       structuredQuery: {
+        select: {
+          fields: [
+            { fieldPath: 'title' },
+            { fieldPath: 'slug' },
+            { fieldPath: 'excerpt' },
+            { fieldPath: 'coverImage' },
+            { fieldPath: 'cover_image' },
+            { fieldPath: 'coverImageUrl' },
+            { fieldPath: 'imageUrl' },
+            { fieldPath: 'category' },
+            { fieldPath: 'tags' },
+            { fieldPath: 'readTime' },
+            { fieldPath: 'publishedAt' },
+            { fieldPath: 'published' },
+            { fieldPath: 'views' },
+            { fieldPath: 'viewsCount' },
+          ],
+        },
         from: [{ collectionId: 'blogs' }],
         where: {
           fieldFilter: { field: { fieldPath: 'published' }, op: 'EQUAL', value: { booleanValue: true } }
         },
-        limit: 50,
+        limit: 30,
       },
     };
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(query), next: { revalidate: 3600 } });

@@ -812,7 +812,7 @@ export default function AgencyProfileView({
                   style={{ borderRadius: '6px' }}
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
-                  <span>Chat with Agent</span>
+                  <span>Inquire</span>
                 </button>
               </div>
             </div>
@@ -1268,7 +1268,7 @@ export default function AgencyProfileView({
                   style={{ borderRadius: '6px' }}
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
-                  <span>Chat with Agent</span>
+                  <span>Inquire</span>
                 </button>
               </div>
             </div>
@@ -1535,7 +1535,7 @@ export default function AgencyProfileView({
                 style={{ borderRadius: '6px' }}
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span>Chat with Agent</span>
+                <span>Inquire</span>
               </button>
               <button
                 type="button"

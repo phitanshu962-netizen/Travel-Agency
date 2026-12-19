@@ -1,17 +1,18 @@
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { parseFirestoreDocument } from '@/lib/firestoreParser';
+import { fetchApprovedListingsSSR } from '@/lib/firestoreQueries';
 import StoryClientPage from './StoryClientPage';
 
 const PROJECT_ID = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'travel-agent-management-29c27';
 
 export const dynamicParams = true;
-export const revalidate = 60;
+export const revalidate = 300;
 
 export async function generateStaticParams() {
   try {
-    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/destination_stories?pageSize=100`;
-    const res = await fetch(url);
+    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/destination_stories?pageSize=100&mask.fieldPaths=stateName`;
+    const res = await fetch(url, { next: { revalidate: 3600 } });
     if (!res.ok) return [{ id: 'default' }];
     const data = await res.json();
     if (!data.documents || !Array.isArray(data.documents) || data.documents.length === 0) {
@@ -31,7 +32,7 @@ async function getStory(id: string) {
   try {
     // 1. Try direct ID lookup
     const directUrl = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/destination_stories/${id}`;
-    const directRes = await fetch(directUrl, { next: { revalidate: 60 } });
+    const directRes = await fetch(directUrl, { next: { revalidate: 300 } });
     if (directRes.ok) {
       const data = await directRes.json();
       const story = parseFirestoreDocument(data);
@@ -43,7 +44,7 @@ async function getStory(id: string) {
 
     // 2. Fallback: Query all stories and match by ID or stateName slug
     const allUrl = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/destination_stories?pageSize=100`;
-    const allRes = await fetch(allUrl, { next: { revalidate: 60 } });
+    const allRes = await fetch(allUrl, { next: { revalidate: 300 } });
     if (allRes.ok) {
       const allData = await allRes.json();
       if (Array.isArray(allData.documents)) {
@@ -70,17 +71,12 @@ async function getStory(id: string) {
 }
 
 async function getListings() {
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/listings?pageSize=1000`;
-    const res = await fetch(url, { next: { revalidate: 60 } });
-    if (!res.ok) return [];
-    const data = await res.json();
-    if (!data.documents || !Array.isArray(data.documents)) return [];
-    return data.documents.map((doc: any) => parseFirestoreDocument(doc)).filter(Boolean);
-  } catch (error) {
-    console.error('Error fetching listings for story:', error);
-    return [];
-  }
+  const { listings } = await fetchApprovedListingsSSR({
+    limit: 200,
+    includeAgencies: false,
+    revalidateSeconds: 300,
+  });
+  return listings;
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {

@@ -1250,7 +1250,7 @@ export default function DestinationAgentsSearchView({
                               style={{ borderRadius: '6px' }}
                             >
                               <MessageSquare className="h-3.5 w-3.5" />
-                              <span>Chat with Agent</span>
+                              <span>Inquire</span>
                             </button>
 
                             <button
